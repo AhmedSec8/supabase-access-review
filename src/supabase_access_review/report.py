@@ -14,7 +14,7 @@ import jinja2
 import yaml
 from markupsafe import Markup, escape
 
-from .policy import ACTIONS, Bucket, PlainLoader, Policy, Table, Words
+from .policy import Bucket, PlainLoader, Policy, Table, Words
 from .record import Act, Cause, Cell, Finding, Result, Severity, Verdict
 
 Language = Literal["en", "ar"]
@@ -151,6 +151,8 @@ class Speaker:
             who: list[str]
             if act.action == "move":
                 who = []
+            elif act.action == "add_for" and isinstance(part, Table):
+                who = [role for role in part.add if role in self.policy.roles]
             elif act.action == "call":
                 tools = self.policy.assistant.tools if self.policy.assistant else {}
                 who = (self.policy.functions.get(finding.thing) or tools[finding.thing]).call
@@ -235,7 +237,7 @@ def matrix(cells: list[Cell], roles: list[str], has_assistant: bool) -> list[tup
     found = []
     for thing, actions in things.items():
         lines: list[tuple[str, list[Cell]]] = []
-        for action in (*ACTIONS[:3], "move", "remove", "call"):
+        for action in ("read", "add", "add_for", "change", "move", "remove", "call"):
             group = actions.get(action, [])
             if action == "change" and group and thing[0] == "table":
                 # Columns that the same people may change share a line. All that nobody may change share the last one.

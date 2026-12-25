@@ -27,6 +27,8 @@ Use the names that your database uses, in small or capital letters. If one has a
 | `signed_in` | everybody with an account |
 | `anyone` | everybody, also without signing in |
 
+Under `add` these three are about rows in one's own name. `self` permits them wherever the person may see what the row hangs on, such as a comment on a ticket, and `signed_in` also where not. Adding something in the name of somebody else is only permitted to a role that is named.
+
 The review makes one person for each role in a first company, the same in a second one, somebody who works for both, somebody with an account and nothing else, and somebody who had the first role and lost it.
 
 ## How the review makes its companies
@@ -67,7 +69,7 @@ If the role stands in the token, write it to where the token takes it from. Peop
   leave: update auth.users set raw_app_meta_data = raw_app_meta_data - 'role' where id = {person}
 ```
 
-In all of the file these places are filled in: `{mark}` is a text that is found nowhere else, `{company}` the id of the company, `{person}` the person it is about, `{role}` their role, `{manager}` the person with that role, `{colleague}` a second person beside `{person}`, for something between two people, `{number}` a number that no other company has, and `{public.invoices}` the id of the example of another table, which has to stand above. If its key has several columns, name one: `{public.invoices.number}`.
+In all of the file these places are filled in: `{mark}` is a text that is found nowhere else, `{company}` the id of the company, `{person}` the person it is about, `{role}` their role, `{manager}` the person with that role, `{colleague}` a second person, for something between two people such as an offer (this one tries nothing, because the file cannot say what the other side may), `{number}` a number that no other company has, and `{public.invoices}` the id of the example of another table, which has to stand above. If its key has several columns, name one: `{public.invoices.number}`.
 
 ## Tables
 

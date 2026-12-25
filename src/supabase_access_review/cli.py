@@ -198,7 +198,9 @@ def main(arguments: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     options = parser().parse_args(arguments)
     with suppress(ValueError):  # not in the main thread
-        signal.signal(signal.SIGTERM, signal.default_int_handler)  # so that it cleans up as with Ctrl+C
+        for ends in ("SIGTERM", "SIGHUP"):  # also if the window is closed, it cleans up as with Ctrl+C
+            if hasattr(signal, ends):
+                signal.signal(getattr(signal, ends), signal.default_int_handler)
     try:
         return int(options.run(options))
     except (PolicyError, ProjectError, OSError) as problem:

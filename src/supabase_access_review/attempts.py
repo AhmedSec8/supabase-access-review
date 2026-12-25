@@ -29,7 +29,7 @@ from psycopg import sql
 
 from . import __version__
 from .guess import fields, from_a_list
-from .policy import SELF, Function
+from .policy import ANYONE, PLACE, SELF, SIGNED_IN, Function, Policy
 from .project import PROTOCOL, Caller, ProjectError, name
 from .record import Kind
 from .rows import ACCOUNTS, State, adapted, quoted, where
@@ -69,6 +69,43 @@ class Task:
     @property
     def id(self) -> str:
         return ".".join(part for part in (self.kind, self.thing, self.action, self.column) if part)
+
+
+def expected(policy: Policy, task: Task, caller: Caller) -> bool:
+    """What the table of permissions says. Whatever is not in it is refused."""
+    owner: str | None = None
+    if task.kind == "table":
+        table = policy.tables[task.thing]
+        owner = table.belongs_to
+        if task.action == "move":
+            return False
+        if task.action == "add_for":  # with "signed_in" everybody may add something, but only in their own name
+            return caller.role in table.add and caller.kind in ("role", "colleague", "assistant")
+        if task.action == "change":
+            who = table.change.get(str(task.column), []) if isinstance(table.change, dict) else table.change
+        else:
+            who = getattr(table, task.action)
+        for_assistant = task.action in table.assistant
+    elif task.kind == "file":
+        bucket = policy.files[task.thing]
+        owner, who, for_assistant = bucket.belongs_to, getattr(bucket, task.action), task.action in bucket.assistant
+    elif task.kind == "function":
+        who, for_assistant = policy.functions[task.thing].call, policy.functions[task.thing].assistant
+    else:
+        assert policy.assistant is not None
+        who, for_assistant = policy.assistant.tools[task.thing].call, True
+    assistant = caller.kind in ("assistant", "other_assistant")
+    if assistant and not for_assistant:
+        return False
+    if ANYONE in who:
+        return True
+    if caller.kind in ("stranger", "signed_out", "disconnected"):  # the last two are only there if their token has to end
+        return False
+    if SIGNED_IN in who:
+        return True
+    if caller.kind in ("other", "other_assistant", "newcomer", "former"):
+        return False
+    return caller.role in who or (SELF in who and caller.role == owner and caller.kind != "colleague")
 
 
 class Tries:
@@ -123,13 +160,13 @@ class Tries:
                 return Attempt("api", Result.REFUSED, f"HTTP {answer.status_code}")
             return Attempt("api", Result.DONE if rows else Result.NOTHING, f"HTTP 200, {len(rows)} rows")
         headers["Prefer"] = "return=minimal,count=exact"
-        if task.action == "add":
-            return self._first_done([partial(self._api_add, caller, task.thing, path, headers, row) for row in self._rows_to_add(caller, task.thing)])
+        if task.action in ("add", "add_for"):
+            return self._first_done([partial(self._api_add, caller, task.thing, path, headers, row) for row in self._rows_to_add(caller, task)])
         if task.action == "remove":
             return self._effect(caller, self._send(caller, "DELETE", path, params=only, headers=headers), table=task.thing, removing=True)
         value = self._new_value(task)
         answer = self._send(caller, "PATCH", path, params=only, json=plain({task.column: value}), headers=headers)
-        attempt = self._effect(caller, answer, table=task.thing, column=None if value == self._value(task) else task.column)
+        attempt = self._effect(caller, answer, table=task.thing, column=None if value == self._value(task) else task.column, value=value)
         return replace(attempt, same=value == self._value(task) and not attempt.changed)
 
     def _api_add(self, caller: Caller, table: str, path: str, headers: dict[str, str], row: dict[str, Any]) -> Attempt:
@@ -140,16 +177,27 @@ class Tries:
         return attempt
 
     def _others_have_their_own(self, caller: Caller, table: str) -> bool:
-        """With "self", a row in one's own name is no way into the rows of the person of the example."""
+        """
+        With "self", a row in one's own name is no way into the rows of the person of the example. But it is one if it hangs on
+        something that the caller may not even see, such as a comment on the ticket of another company.
+        """
         rules = self.policy.tables[table]
-        return SELF in rules.add and caller.id != rules.belongs_to
+        return SELF in rules.add and caller.id != rules.belongs_to and self._may_see_what_it_hangs_on(caller, table)
 
-    def _rows_to_add(self, caller: Caller | None, table: str) -> list[dict[str, Any]]:
+    def _may_see_what_it_hangs_on(self, caller: Caller, table: str) -> bool:
+        rules = self.policy.tables[table]
+        named = {one for value in (rules.add_with or rules.example or {}).values() if isinstance(value, str) for one in re.findall(PLACE, value)}
+        above = [one for one in self.policy.tables if one != table and any(place == one or place.startswith(f"{one}.") for place in named)]
+        return all(expected(self.policy, Task("table", one, "read"), caller) for one in above)
+
+    def _rows_to_add(self, caller: Caller | None, task: Task) -> list[dict[str, Any]]:
         """In the name of the person of the example, and then in the caller's own name. Rules often look at nothing else."""
+        table = task.thing
         row = self.stage.new_row(table)
         rules = self.policy.tables[table]
         people = {str(value) for value in row.values()} & set(self.stage.accounts)
-        if caller is None or not people or (SELF in rules.add and (rules.company is None or caller.kind in ALIVE)):
+        permitted = SELF in rules.add and (rules.company is None or (caller is not None and caller.kind in ALIVE))
+        if caller is None or not people or task.action == "add_for" or (permitted and self._may_see_what_it_hangs_on(caller, table)):
             return [row]  # a row of one's own is just what "self" permits
         if caller.person is None:  # an order of a guest belongs to nobody
             empty = {column.name for column in self.stage.shapes[table].columns if column.may_be_empty}
@@ -200,6 +248,7 @@ class Tries:
         failed: bool = False,
         removing: bool = False,
         column: str | None = None,
+        value: Any = None,
         sent: frozenset[str] = frozenset(),
     ) -> Attempt:
         """
@@ -207,7 +256,7 @@ class Tries:
         another value now, [sent] those that got one, and [failed] what a tool says.
         """
         now = self.stage.state()
-        kept = column is not None and table is not None and self._kept_its_value(table, column, now[table].get(self.stage.one.keys[table]))
+        kept = column is not None and table is not None and self._kept_its_value(table, column, now[table].get(self.stage.one.keys[table]), value)
         does = not kept and self.stage.concerns(now, caller, own_is_fine=own_is_fine, table=table)
         changed = self.stage.restore(now)
         if isinstance(answer, Attempt):
@@ -348,6 +397,7 @@ class Tries:
         own_is_fine: bool = False,
         removing: bool = False,
         column: str | None = None,
+        value: Any = None,
         sent: frozenset[str] = frozenset(),
         keep: bool = False,
     ) -> Attempt:
@@ -370,7 +420,7 @@ class Tries:
             if column is not None and table is not None and count > 0:
                 db.execute("reset role")
                 there = db.execute(sql.SQL("select to_jsonb(t)::text from {} t where {}").format(name(table), where(self.stage.one.rows[table]))).fetchone()
-                if self._kept_its_value(table, column, there[0] if there else None):
+                if self._kept_its_value(table, column, there[0] if there else None, value):
                     return Attempt("database", Result.NOTHING, "the value stayed as it was", kept=True)
             if marks is None and not by_rows and not (removing and count <= 0):
                 return Attempt("database", Result.DONE if count > 0 else Result.NOTHING, f"{max(count, 0)} rows")
@@ -396,16 +446,16 @@ class Tries:
         if task.action == "remove":
             asked = self._in_database(caller, sql.SQL("delete from {} t where {}").format(table, where(key)), [], table=task.thing, removing=True)
             return self._without_looking(caller, task.thing, asked, sql.SQL("delete from {}").format(table), removing=True)
-        if task.action == "add":
-            return self._first_done([partial(self._database_add, caller, task.thing, row) for row in self._rows_to_add(caller, task.thing)])
+        if task.action in ("add", "add_for"):
+            return self._first_done([partial(self._database_add, caller, task.thing, row) for row in self._rows_to_add(caller, task)])
         column = sql.Identifier(str(task.column))
         value = self._new_value(task)
         same = value == self._value(task)
         changing = None if same else str(task.column)
         # Out of JSON, so that the database gives it the type of the column.
         new = sql.SQL("(jsonb_populate_record(null::{}, {}::jsonb)).{}").format(table, sql.Literal(json.dumps({str(task.column): plain(value)})), column)
-        asked = self._in_database(caller, sql.SQL("update {} t set {} = {} where {}").format(table, column, new, where(key)), [], table=task.thing, column=changing)
-        asked = self._without_looking(caller, task.thing, asked, sql.SQL("update {} set {} = {}").format(table, column, new), column=changing)
+        asked = self._in_database(caller, sql.SQL("update {} t set {} = {} where {}").format(table, column, new, where(key)), [], table=task.thing, column=changing, value=value)
+        asked = self._without_looking(caller, task.thing, asked, sql.SQL("update {} set {} = {}").format(table, column, new), column=changing, value=value)
         return replace(asked, same=same)
 
     def _database_add(self, caller: Caller | None, table: str, row: dict[str, Any]) -> Attempt:
@@ -414,7 +464,7 @@ class Tries:
         own_is_fine = caller is not None and self._others_have_their_own(caller, table)
         return self._in_database(caller, query, self.stage.typed(table, row), table=table, by_rows=True, own_is_fine=own_is_fine, sent=sent_in(row))
 
-    def _without_looking(self, caller: Caller | None, table: str, asked: Attempt, query: sql.SQL | sql.Composed, *, removing: bool = False, column: str | None = None) -> Attempt:
+    def _without_looking(self, caller: Caller | None, table: str, asked: Attempt, query: sql.SQL | sql.Composed, **more: Any) -> Attempt:
         """
         The same without naming a row. Whoever names one is held by the rule for reading as well, before and after the change, and
         whoever names none only by the rule for changing. A rule that is there only for this attempt keeps all other rows of the
@@ -425,7 +475,7 @@ class Tries:
         try:
             with self.stage.tried():
                 self.stage.only_the_example(table)
-                again = self._in_database(caller, query, [], table=table, removing=removing, column=column, keep=True)
+                again = self._in_database(caller, query, [], table=table, keep=True, **more)
         except (psycopg.errors.LockNotAvailable, psycopg.errors.InsufficientPrivilege):
             return asked
         return replace(again, told="done without naming the row") if again.result is Result.DONE else asked
@@ -436,7 +486,13 @@ class Tries:
     def _call_of(self, task: Task) -> tuple[sql.Composed, list[Any]]:
         arguments = self.stage.fill(self.policy.functions[task.thing].arguments, self.stage.one)
         call = sql.SQL(", ").join(sql.SQL("{} => {}").format(sql.Identifier(argument), sql.Placeholder()) for argument in arguments)
-        return sql.SQL("select * from {}({})").format(name(task.thing), call), [adapted(value) for value in arguments.values()]
+        found = self.project.db.execute(
+            "select p.proargnames, array(select format_type(t, null) from unnest(p.proargtypes) with ordinality x(t, o) order by o) from pg_proc p "
+            "join pg_namespace n on n.oid = p.pronamespace where n.nspname = %s and p.proname = %s",
+            task.thing.split(".", 1),
+        ).fetchall()
+        kinds = next((dict(zip(names, types, strict=False)) for names, types in found if names and arguments.keys() <= set(names)), {})
+        return sql.SQL("select * from {}({})").format(name(task.thing), call), [adapted(value, kinds.get(one, "")) for one, value in arguments.items()]
 
     def _database_file(self, caller: Caller | None, task: Task) -> Attempt:
         path = self.stage.one.files[task.thing]
@@ -508,9 +564,21 @@ class Tries:
     def _value(self, task: Task) -> Any:
         return json.loads(next(iter(self.row_of(task.thing).values())))[str(task.column)]
 
-    def _kept_its_value(self, table: str, column: str, row: str | None) -> bool:
-        """Some triggers refuse nothing and silently keep what was there."""
-        return row is not None and bool(json.loads(row)[column] == json.loads(next(iter(self.row_of(table).values())))[column])
+    def _kept_its_value(self, table: str, column: str, row: str | None, value: Any) -> bool:
+        """
+        Some triggers refuse nothing and silently keep what was there, or write what they want, such as the time. A text may
+        look different afterwards, because an app likes to tidy it up. Anything else has to be what was sent.
+        """
+        if row is None:
+            return False
+        there, before = json.loads(row)[column], json.loads(next(iter(self.row_of(table).values())))[column]
+        kind = next(one.type for one in self.stage.shapes[table].columns if one.name == column)
+        if there == before:
+            return True
+        if not kind.startswith(("timestamp", "date", "uuid", "boolean")):
+            return False
+        sent = self.project.db.execute("select to_jsonb(%s::text::{})::text".format(kind).encode(), [str(value)]).fetchone()  # noqa: UP032 - a type
+        return sent is not None and json.loads(sent[0]) != there
 
     def row_of(self, table: str) -> dict[str, str]:
         key = self.stage.one.keys[table]

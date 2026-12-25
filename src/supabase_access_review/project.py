@@ -106,13 +106,16 @@ def claims_of(token: str) -> dict[str, Any]:
     return claims
 
 
+STOPS = [int(getattr(signal, one)) for one in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, one)]
+
+
 @contextmanager
 def undisturbed(say: Callable[[str], None]) -> Iterator[None]:
     """While something is removed, Ctrl+C has to wait."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    before = {which: signal.signal(which, lambda *_: say("One moment, still removing what was added")) for which in (signal.SIGINT, signal.SIGTERM)}
+    before = {which: signal.signal(which, lambda *_: say("One moment, still removing what was added")) for which in map(signal.Signals, STOPS)}
     try:
         yield
     finally:
@@ -219,11 +222,6 @@ class Project:
             raise ProjectError(f"No account could be added for the review: {told(answer)}{wants}")
         person: str = answer.json()["id"]
         return person
-
-    def mark_person(self, person: Caller, marks: dict[str, str]) -> None:
-        answer = self.as_owner("PUT", f"/auth/v1/admin/users/{person.person}", json={"app_metadata": marks})
-        if answer.status_code >= 300:
-            raise ProjectError(f"An account of the review could not be marked: {told(answer)}")
 
     def remove_person(self, person: str) -> bool:
         return self.as_owner("DELETE", f"/auth/v1/admin/users/{person}").status_code < 300

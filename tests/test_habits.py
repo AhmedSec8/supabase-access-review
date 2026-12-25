@@ -16,6 +16,8 @@ import pytest
 from supabase_access_review.draft import beginning, draft
 from supabase_access_review.policy import Words, read
 from supabase_access_review.project import Caller, Keys, Project, local_keys
+from supabase_access_review.record import Severity
+from supabase_access_review.report import render
 from supabase_access_review.review import Review
 from supabase_access_review.stage import Stage
 
@@ -35,6 +37,7 @@ alter default privileges in schema public grant all on sequences to anon, authen
 create or replace function hooks.token(event jsonb) returns jsonb language sql stable as $$ select event $$;
 select set_config('storage.allow_delete_query', 'true', false);
 delete from storage.buckets;
+delete from auth.users;
 """
 
 APPS: dict[str, dict[str, Any]] = {
@@ -61,7 +64,7 @@ APPS: dict[str, dict[str, Any]] = {
     "token": {  # the role is written into the token by hand
         "roles": ["admin", "editor", "user"],
         "public.articles": {"read": ["admin", "editor"], "add": ["admin", "editor"], "remove": ["admin"]},
-        "public.comments": {"read": ["signed_in"], "add": ["self"], "remove": ["admin", "self"]},
+        "public.comments": {"read": ["signed_in"], "add": ["signed_in"], "remove": ["admin", "self"]},  # also on an article that nobody may see yet
     },
     "flag": {  # is_admin with yes or no, columns of all kinds, names with spaces and in Arabic, partitions, a table without a key
         "roles": ["admin", "user"],
@@ -92,14 +95,14 @@ APPS: dict[str, dict[str, Any]] = {
     },
     "market": {  # no roles, keys to another column of the profile, a trigger that silently keeps a value, something between two people
         "roles": ["user"],
-        "public.profiles": {"read": ["anyone"], "change": {"display_name": ["self"], "bio": ["self"], "updated_at": ["self"]}},
+        "public.profiles": {"read": ["anyone"], "change": {"display_name": ["self"], "bio": ["self"]}},
         "public.listings": {"read": ["anyone"], "add": ["self"], "remove": []},
         "public.offers": {"remove": ["self"]},
     },
     "courses": {  # a trigger keeps everybody from changing roles, and another one counts the seats that are taken
         "roles": ["admin", "teacher", "student"],
         "public.courses": {"add": ["admin", "teacher"], "remove": ["admin"]},
-        "public.enrolments": {"read": ["admin", "teacher", "self"], "add": ["self"]},
+        "public.enrolments": {"read": ["admin", "teacher", "self"], "add": ["signed_in"]},  # also in a course that is not published
         "public.time_slots": {"read": ["anyone"], "add": ["admin"]},
     },
     "clinic": {  # companies below companies, people with a role in each, a key of two columns, rights for single columns
@@ -163,21 +166,67 @@ APPS: dict[str, dict[str, Any]] = {
         "public.matches": {"read": ["coach", "captain", "player"], "add": ["coach"], "remove": ["coach"]},
         "public.goals": {"add": ["coach", "captain"], "remove": []},
     },
+    "billing": {  # payments from outside, usage that a trigger counts for each day, conversations with vectors
+        "roles": ["user"],
+        "public.products": {"read": ["anyone"], "add": []},
+        "public.subscriptions": {"read": ["self"], "add": [], "change": []},
+        "public.chats": {"read": ["self"], "add": ["self"]},
+        "public.messages": {"read": ["self"], "add": ["self"], "remove": []},
+        "public.usage": {"read": ["self"], "add": []},
+    },
+    "desk": {  # a trigger notes when something was changed, comments can be internal, tasks are given to colleagues
+        "roles": ["admin", "agent", "customer"],
+        "public.tickets": {"read": ["admin", "agent", "self"], "remove": ["admin"]},
+        "public.ticket_comments": {"read": ["admin", "agent", "self"], "add": ["self"]},
+    },
+    "social": {  # following and blocking, and a private profile
+        "roles": ["user"],
+        "public.posts": {"read": ["anyone"], "add": ["self"], "remove": ["self"]},
+        "public.follows": {"read": ["signed_in"], "add": ["self"], "change": []},
+    },
+    "comments": {  # what a person writes hangs on something of a company
+        "roles": ["admin", "member"],
+        "public.comments": {"read": ["admin", "member"]},
+    },
+    "orgroles": {  # every organization has roles of its own
+        "roles": ["admin", "viewer"],
+        "public.projects": {"read": ["admin", "viewer"], "add": ["admin"]},
+    },
+    "nokey": {  # tables without a primary key, one of them hands out invitations
+        "roles": ["user"],
+        "public.notes": {"read": ["self"]},
+    },
+    "house": {  # whoever signs up takes over what belonged to somebody else
+        "roles": ["user"],
+        "public.profiles": {"read": ["self"]},
+    },
+    "stats": {  # a trigger counts the accounts
+        "roles": ["user"],
+        "public.notes": {"read": ["self"]},
+    },
+    "twokinds": {  # teams beside organizations, both with members
+        "roles": ["owner", "member"],
+        "public.organizations": {"read": ["owner", "member"]},
+        "public.teams": {"read": ["self"]},
+        "public.boards": {"read": ["self"], "add": ["self"]},
+    },
     "claims": {  # only the token says to which company somebody belongs
         "roles": ["member"],
         "public.documents": {"read": ["member"], "remove": ["member"]},
     },
 }
-LEFT_OUT = {"hook": {"public.role_permissions"}}
-"""Nothing but choices stands in there, so a row of the review could not be told from others."""
+LEFT_OUT = {"hook": {"public.role_permissions"}, "stats": {"public.site_stats"}, "nokey": {"public.invite_codes", "public.site_stats"}}
+"""Nothing but choices stands in there, there is only one row or no key. So a row of the review could not be told from others."""
 OPEN = {
     "secret": {"unlisted.view.public.latest"},  # a view that works with the rights of its owner, and shows strangers what the rules keep from them
     "ids": {"too_much.table.public.reminders.api.database.policy.forgets which"},  # the rule for adding does not ask which company
     "crm": {"too_much.table.public.contacts.api.database.policy.i"},  # somebody who works for both companies can take a contact along
+    "comments": {"too_much.table.public.comments.api.database.policy.forgets whose ticket"},  # everybody can comment on the tickets of others
+    "desk": {"too_much.table.public.ticket_comments.database.policy.change own comments"},  # low: the rules let a comment be moved, and the API refuses it
     "market": {"too_much.table.public.listings.database.policy.change own listing"},  # low: the rules let a listing be marked as removed, and the API refuses it
 }
 """True findings, also right after a draft."""
-UNNOTICED = {"shop": {"shop window"}, "market": {"not the deleted ones"}}
+UNNOTICED = {"shop": {"shop window"}, "market": {"not the deleted ones"}, "social": {"read posts", "read comments"}}
 """Rules about what stands in a row. The example has only one state, so opening them shows nothing."""
 
 
@@ -232,6 +281,34 @@ def test_a_first_table_and_a_review(project: Project, app: str) -> None:
     assert everything(project) == before
 
 
+@pytest.mark.parametrize("app", ["desk"], indirect=True)
+def test_in_ones_own_name_on_the_ticket_of_somebody_else(project: Project, app: str) -> None:
+    """Everybody may add comments of their own. But not to what they may not even see."""
+    policy = read(draft(project, app))
+    assert policy.tables["public.ticket_comments"].add == ["self"]
+    project.db.execute("""alter policy "write comments" on public.ticket_comments with check (author_id = (select auth.uid()))""")
+    result = Review(project, policy, "0" * 64, strength=False).run()
+    found = next(one for one in result.findings if one.severity is Severity.CRITICAL)
+    assert found.thing == "public.ticket_comments"
+    assert found.cause is not None
+    assert found.cause.policies == ["write comments"]
+    assert {act.who for act in found.acts} >= {"newcomer", "other", "former"}
+
+
+@pytest.mark.parametrize("app", ["comments"], indirect=True)
+def test_in_the_name_of_somebody_else(project: Project, app: str) -> None:
+    """Where everybody with an account may add something, it still has to be in their own name."""
+    policy = read(draft(project, app))
+    comments = policy.tables["public.comments"].model_copy(update={"add": ["signed_in"]})
+    policy = policy.model_copy(update={"tables": {**policy.tables, "public.comments": comments}})
+    project.db.execute("""alter policy "forgets whose ticket" on public.comments with check (author_id = auth.uid())""")
+    assert Review(project, policy, "0" * 64, strength=False).run().findings == []
+    project.db.execute("""alter policy "forgets whose ticket" on public.comments with check (true)""")
+    result = Review(project, policy, "0" * 64, strength=False).run()
+    assert {act.action for finding in result.findings for act in finding.acts} == {"add_for"}
+    assert "add in the name of somebody else" in render(result)
+
+
 @pytest.mark.parametrize("app", ["hook"], indirect=True)
 def test_a_role_in_the_token_outlives_the_role(project: Project, app: str) -> None:
     """The draft accepts what works today. If the role has to end at once, the review says who still has it."""
@@ -262,8 +339,8 @@ def test_the_app_does_not_accept_a_new_account(project: Project, app: str) -> No
 
 
 @pytest.mark.parametrize("moment", ["at once", "later"])
-@pytest.mark.parametrize("app", ["lovable", "circle", "flag", "leads", "seats"], indirect=True)
-def test_what_a_killed_review_has_left(project: Project, app: str, moment: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("app", ["lovable", "circle", "flag", "leads", "seats", "house", "nokey", "stats", "courses"], indirect=True)
+def test_what_a_killed_review_has_left(project: Project, app: str, moment: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """
     The next one removes it, also where the app does not tell the database that a column names an account. What the app had given
     to the new accounts belongs to somebody else and stays, even if there was no time to give it back.
@@ -281,9 +358,35 @@ def test_what_a_killed_review_has_left(project: Project, app: str, moment: str, 
     killed.close()
     assert everything(project) != before
     result = Review(project, policy, "0" * 64, strength=False).run()
+    assert (result.findings, result.unclear, result.left_behind) == ([], [], [])
+    now = everything(project)
+    counted = {"public.site_stats"} & set(now)  # nobody knows any more whether a trigger has counted there or somebody has worked
+    assert {table for table in now if now[table] != before[table]} == counted
+    assert ("in these tables are not as they were before that review" in capsys.readouterr().err) is bool(counted)
+
+
+@pytest.mark.parametrize("app", ["leads", "seats", "house", "nokey"], indirect=True)
+def test_a_killed_review_of_a_project_elsewhere(project: Project, app: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """There nothing of what stood in the rows is kept. But it is known which ones were there, and none of them goes."""
+    monkeypatch.setattr(Keys, "local", property(lambda _: False))
+    policy = read(draft(project, app, beginning("authorization: {en: A test}", "start.yaml")))
+    before = everything(project)
+    killed = Project(project.keys)
+    stage = Stage(killed, policy, may_touch_rules=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(stage, "_give_back", stage.rows.forget_how)
+        stage.prepare()
+    assert stage.keeper is not None
+    stage.keeper.close()
+    killed.close()
+    result = Review(project, policy, "0" * 64, strength=False).run()
     assert (result.findings, result.unclear) == ([], [])
-    assert bool(result.left_behind) is (moment == "at once" and app in ("leads", "seats"))  # it says that it has set something free
-    assert everything(project) == before
+    assert result.left_behind
+    now = everything(project)
+    # Leads that have to belong to somebody keep the profile and the account that they were given to, and the review says so.
+    stays = {"auth.users", "public.profiles"} if app == "house" else set()
+    assert {table: now[table][0] - before[table][0] for table in now if now[table][0] != before[table][0]} == dict.fromkeys(stays, 1)
+    assert any("5 rows in public.leads" in one and "They have to belong to somebody" in one for one in result.left_behind) is (app == "house")
 
 
 @pytest.mark.parametrize("app", ["leads", "seats", "courses"], indirect=True)

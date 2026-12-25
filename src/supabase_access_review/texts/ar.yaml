@@ -62,7 +62,7 @@ who_alone:
   role: "{roles}"
   colleague: "شخص آخر له دور {roles}"
   former: شخص فقد دوره
-action: {read: الاطلاع, anything: أي عملية, add: الإضافة, change: التعديل, change_columns: "تعديل ({columns})", move: النقل إلى شركة أخرى, remove: الحذف, call: التنفيذ}
+action: {read: الاطلاع, anything: أي عملية, add: الإضافة, add_for: الإضافة باسم شخص آخر, change: التعديل, change_columns: "تعديل ({columns})", move: النقل إلى شركة أخرى, remove: الحذف, call: التنفيذ}
 
 cause:
   policy: "القاعدة التي تسمح بذلك هي {policies}. وعند إيقافها للاختبار رُفضت المحاولة نفسها."

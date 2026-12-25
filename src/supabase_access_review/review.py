@@ -11,9 +11,9 @@ import psycopg
 from psycopg import sql
 
 from . import __version__
-from .attempts import Attempt, Task, Tries
+from .attempts import Attempt, Task, Tries, expected
 from .attempts import Result as Tried
-from .policy import ANYONE, SELF, SIGNED_IN, Policy
+from .policy import ANYONE, SIGNED_IN, Policy
 from .project import Caller, Project, ProjectError, name, undisturbed
 from .record import Act, Cause, Cell, Direction, Finding, Half, Layer, Old, Open, Result, Rule, Session, Severity, Verdict
 from .stage import Stage
@@ -43,6 +43,8 @@ def tasks(policy: Policy, stage: Stage) -> Iterable[Task]:
         if form.view:
             continue
         yield Task("table", table, "add")
+        if {SIGNED_IN, ANYONE} & set(rules.add) and stage.names_a_person(table):
+            yield Task("table", table, "add_for")
         moves = rules.company is not None and len(stage.companies) > 1 and form.key != [rules.company]
         for column in form.columns:
             only_a_number = [column.name] == form.key and column.name not in form.points  # what a row is called says nothing about whose it is
@@ -60,46 +62,13 @@ def tasks(policy: Policy, stage: Stage) -> Iterable[Task]:
         yield Task("tool", tool, "call")
 
 
-def expected(policy: Policy, task: Task, caller: Caller) -> bool:
-    """What the table of permissions says. Whatever is not in it is refused."""
-    owner: str | None = None
-    if task.kind == "table":
-        table = policy.tables[task.thing]
-        owner = table.belongs_to
-        if task.action == "move":
-            return False
-        if task.action == "change":
-            who = table.change.get(str(task.column), []) if isinstance(table.change, dict) else table.change
-        else:
-            who = getattr(table, task.action)
-        for_assistant = task.action in table.assistant
-    elif task.kind == "file":
-        bucket = policy.files[task.thing]
-        owner, who, for_assistant = bucket.belongs_to, getattr(bucket, task.action), task.action in bucket.assistant
-    elif task.kind == "function":
-        who, for_assistant = policy.functions[task.thing].call, policy.functions[task.thing].assistant
-    else:
-        assert policy.assistant is not None
-        who, for_assistant = policy.assistant.tools[task.thing].call, True
-    assistant = caller.kind in ("assistant", "other_assistant")
-    if assistant and not for_assistant:
-        return False
-    if ANYONE in who:
-        return True
-    if caller.kind in ("stranger", "signed_out", "disconnected"):  # the last two are only there if their token has to end
-        return False
-    if SIGNED_IN in who:
-        return True
-    if caller.kind in ("other", "other_assistant", "newcomer", "former"):
-        return False
-    return caller.role in who or (SELF in who and caller.role == owner and caller.kind != "colleague")
-
-
 def suits(policy: Policy, task: Task, caller: Caller) -> bool:
     """
     A door for assistants is tried by assistants, and by somebody without any token. Somebody who works for both companies only
     tries to move something to the other one, where they have the last role, unless this role may add things there anyway.
     """
+    if task.action == "add_for" and caller.kind in ("role", "assistant") and caller.role == (policy.tables[task.thing].belongs_to or next(iter(policy.roles))):
+        return False  # the example is in their own name
     if caller.kind == "both":
         may_add = policy.tables[task.thing].add if task.action == "move" else []
         return task.action == "move" and not {list(policy.roles)[-1], SIGNED_IN, ANYONE} & set(may_add)
@@ -201,12 +170,13 @@ class Review:
 
     def cells(self) -> list[Cell]:
         found: list[Cell] = []
-        everybody = self.stage.callers.values()
+        everybody = self.stage.trying
         todo = list(tasks(self.policy, self.stage))
         for number, task in enumerate(todo, start=1):
             if number % 10 == 1:
                 self.say(f"Trying {number} to {min(number + 9, len(todo))} of {len(todo)} things as {len(everybody)} callers")
             self.stage.keep_alive()
+            everybody = self.stage.trying
             row = [self.cell(task, caller) for caller in everybody if suits(self.policy, task, caller)]
             if row and row[0].why == "not_given":
                 found += row
@@ -349,7 +319,7 @@ class Review:
         """Takes the rules away one by one. The one without which it is refused is the one that lets it through."""
         task = Task(cell.kind, cell.thing, cell.action, cell.column)
         caller = self.stage.callers[cell.caller]
-        command = {"read": "SELECT", "add": "INSERT", "remove": "DELETE"}.get(cell.action, "UPDATE")
+        command = {"read": "SELECT", "add": "INSERT", "add_for": "INSERT", "remove": "DELETE"}.get(cell.action, "UPDATE")
         rules = [(policy, which, using, check) for policy, which, kind, using, check in self._policies(cell.thing) if kind == "PERMISSIVE" and which in ("ALL", "SELECT", command)]
         names = [policy for policy, which, *_ in rules if which in ("ALL", command)]
         if not self.stage.may_touch_rules:

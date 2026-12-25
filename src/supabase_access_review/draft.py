@@ -18,7 +18,7 @@ import psycopg
 import yaml
 
 from .attempts import Result as Tried
-from .attempts import Task, Tries
+from .attempts import Task, Tries, expected
 from .guess import (
     OPEN,
     above_company,
@@ -44,7 +44,7 @@ from .guess import (
 )
 from .policy import SELF, PlainLoader, Policy, PolicyError, Sessions, Setup, Table, Words, has_place, read
 from .project import Caller, Project, ProjectError, undisturbed
-from .review import expected, tasks
+from .review import tasks
 from .rows import ACCOUNTS, NOT_OURS, quoted
 from .stage import Stage
 
@@ -149,6 +149,8 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
         if any(one.name == person and one.by_itself for one in columns):  # such as a profile, which the app often makes by itself
             others[table] = tables[table]
             tables[table] = Table(company=company, belongs_to=last, row={str(person): "{person}"}, add_with=example)
+        elif person:  # or the use of today, which a trigger has begun to count
+            others[table] = Table(company=company, belongs_to=last, row={person: "{person}"}, add_with=example)
     if given:
         return given.model_copy(update={"tables": tables}), skipped, others
     policy = Policy(format=1, title=Words(en=title), roles={role: Words(en=role.replace("_", " ").capitalize()) for role in roles}, setup=setup, tables=tables, schemas=schemas)
@@ -195,16 +197,20 @@ def draft(project: Project, title: str, given: Beginning | None = None, say: Cal
             say("Trying what works today")
             # With "self" for everybody a row in one's own name is only tried by people from outside, where it would be a hole.
             stage.policy = policy.model_copy(update={"tables": {name: table.model_copy(update={"add": [SELF]}) for name, table in policy.tables.items()}})
-            tables = {name: measured(stage, name, table) for name, table in policy.tables.items()}
+            tables = {}
+            for name, table in policy.tables.items():  # those that others point to come first, and who may see them matters for the others
+                tables[name] = measured(stage, name, table)
+                known = {**stage.policy.tables, name: stage.policy.tables[name].model_copy(update={"read": tables[name].read})}
+                stage.policy = stage.policy.model_copy(update={"tables": known})
             sessions = Sessions(signed_out="ends" if signing_out_ends(stage, tables) else "expires", left="ends" if leaving_ends(stage, tables) else "expires")
             break
         except ProjectError as problem:
-            told = re.match(r"tables\.([\w.]+): (.*)", str(problem), re.DOTALL)
+            told = re.match(r"tables\.(.+?): (.*)", str(problem), re.DOTALL)
             if ready:
                 raise
             if told is None or told[1] not in policy.tables:
                 raise ProjectError(f"{problem}\nWrite how a company and its people are added into a file, under roles and setup, and pass it with --start") from None
-            if told[1] in others:
+            if told[1] in others and ("duplicate key" in told[2] or policy.tables[told[1]].example is None):
                 policy = policy.model_copy(update={"tables": {**policy.tables, told[1]: others.pop(told[1])}})
                 continue
             skipped[told[1]] = told[2]
@@ -289,9 +295,14 @@ def measured(stage: Stage, name: str, table: Table) -> Table:
     for task in tasks(stage.policy, stage):
         if task.thing != name or task.action == "move" or (task.action == "add" and table.example is None and table.add_with is None):
             continue
-        for caller in stage.callers.values():
+        for caller in stage.trying:
             if works(tries, caller, task):
                 can.setdefault((task.action, task.column or ""), []).append(caller.id)
+
+    if table.belongs_to is None:  # such as a team that only the person of the example has been added to
+        can_read = can.get(("read", ""), [])
+        alone = [role for role in stage.policy.roles if role in can_read and f"colleague_{role}" in stage.callers and f"colleague_{role}" not in can_read]
+        table = table.model_copy(update={"belongs_to": next(iter(alone), None)})
 
     def who(action: str, column: str = "") -> list[str]:
         callers = can.get((action, column), [])
@@ -311,7 +322,7 @@ def measured(stage: Stage, name: str, table: Table) -> Table:
         own = Tries(stage)
         own.policy = stage.policy.model_copy(update={"tables": {**stage.policy.tables, name: table.model_copy(update={"add": []})}})
         task = Task("table", name, "add")
-        can["add", ""] = [caller.id for caller in stage.callers.values() if caller.id in can.get(("add", ""), []) or works(own, caller, task)]
+        can["add", ""] = [caller.id for caller in stage.trying if caller.id in can.get(("add", ""), []) or works(own, caller, task)]
     columns = {column: who("change", column) for action, column in can if action == "change"}
     change: dict[str, list[str]] | list[str] = {column: roles for column, roles in columns.items() if roles}
     every = {str(task.column) for task in tasks(stage.policy, stage) if task.thing == name and task.action == "change"} - set(stage.shapes[name].key)

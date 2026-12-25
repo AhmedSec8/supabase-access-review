@@ -1,8 +1,8 @@
 {
  "format": 1,
- "id": "review-20261225-204138",
- "started_at": "2026-12-25T20:41:38+03:00",
- "seconds": 13.3,
+ "id": "review-20261225-233842",
+ "started_at": "2026-12-25T23:38:42+03:00",
+ "seconds": 11.5,
  "tool": "0.1.0",
  "target": "http://127.0.0.1:54321",
  "local": true,
@@ -28,6 +28,7 @@
   },
   "setup": {
    "account": {},
+   "email": "{mark}@example.com",
    "company": "insert into public.companies (name) values ({mark}) returning id",
    "join": "insert into public.members (company_id, person_id, name, role) values ({company}, {person}, {mark}, {role})",
    "leave": "delete from public.members where company_id = {company} and person_id = {person}"
@@ -2321,7 +2322,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2343,7 +2344,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2365,7 +2366,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2386,7 +2387,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2429,7 +2430,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2451,7 +2452,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2473,7 +2474,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2495,7 +2496,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2517,7 +2518,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -2539,7 +2540,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -4098,7 +4099,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -4120,7 +4121,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -4141,7 +4142,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -4228,7 +4229,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -4250,7 +4251,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -4272,7 +4273,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {
@@ -4294,7 +4295,7 @@
    "expected": false,
    "api": {
     "result": "nothing",
-    "told": "HTTP 204, nothing changed",
+    "told": "HTTP 204, the value stayed as it was",
     "same": false
    },
    "database": {

@@ -62,7 +62,7 @@ who_alone:
   role: "{roles}"
   colleague: "somebody else with the role {roles}"
   former: somebody who has lost the role
-action: {read: see, anything: anything, add: add, change: change, change_columns: "change ({columns})", move: move to another company, remove: remove, call: use}
+action: {read: see, anything: anything, add: add, add_for: add in the name of somebody else, change: change, change_columns: "change ({columns})", move: move to another company, remove: remove, call: use}
 
 cause:
   policy: "Let in by the rule {policies}. When it was switched off for a test, the same attempt was refused."

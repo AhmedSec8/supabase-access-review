@@ -7,19 +7,19 @@ For every table, column, view, function, bucket and tool, each kind of person tr
 1. **Over the API**, with the public key and the person's own token, exactly like the app or anybody who copies the token out of the browser.
 2. **In the database**, in the role and with the claims of the same token, and always rolled back. This also tries to change or remove without naming a row, which the API does not permit and which is held by other rules. A rule that is there only for this attempt keeps all rows but the example out of it.
 
-An answer is not believed. After each attempt the rows of the review are read by the owner of the database and compared. Whatever was changed is put back before the next attempt, with everything that hangs on it, also in tables that are not in the file. Work of the other company in its own rows is no finding, and with `self` neither are rows of one's own. So a request that is answered with an error and still changed something is found, and one that is answered with "204 No Content" and did nothing is not a finding. The same holds for a trigger that refuses nothing and silently keeps the old value.
+An answer is not believed. After each attempt the rows of the review are read by the owner of the database and compared. Whatever was changed is put back before the next attempt, with everything that hangs on it, also in tables that are not in the file. Work of the other company in its own rows is no finding, and with `self` neither are rows of one's own. So a request that is answered with an error and still changed something is found, and one that is answered with "204 No Content" and did nothing is not a finding. The same holds for a trigger that refuses nothing and silently keeps the old value, or writes the time itself.
 
 ## Data that was there before
 
-Before the review adds anything, it notes the keys of all rows in the tables it has to do with, and what stands in them, in temporary tables of its own connection. A row from this list is never removed. Some apps give something of others to every new account, such as the next free invitation, or count something in a row that the example points to. What was given to the review goes back at once, as it was.
+Before the review adds anything, it notes the keys of all rows in the tables it has to do with, in a schema of its own, `access_review`, that nobody else may use and that is removed at the end. A row from this list is never removed. Some apps give something of others to every new account, such as the next free invitation, or count something in a row that the example points to. What was given to the review goes back at once, as it was.
 
-On your own computer all other rows are put back as they were too, at the end. So do not work in the app at the same time. On a project elsewhere nobody can know who has changed them, so the review touches nothing there and says which rows that it has pointed to are different now. Of a table with more than 50,000 rows only the keys are noted.
+On your own computer all other rows are put back as they were too, at the end, and the review says in which tables. So do not work in the app at the same time. On a project elsewhere nobody can know who has changed them, so the review touches nothing there and says which rows that it has pointed to are different now. What stands in the rows is not kept there for longer than the connection lasts. Of a table with more than 50,000 rows only the keys are noted.
 
 A function of the app is first called where nothing of it stays, and if it would give rows of others to the review, such as the next free task, it is not called over the API and the report says "not decided". Any other effect that your functions have on the outside, such as sending an e-mail, is real: the review calls them.
 
 An account of the review is known by a mark that only the project sees, and not by its address.
 
-The own rows are looked for after every attempt, so large tables take time: about 12 seconds for the invoice desk, and 75 seconds with half a million invoices of others beside it.
+The own rows are looked for after every attempt, so large tables take time: about 12 seconds for the invoice desk, and under two minutes with half a million invoices of others beside it.
 
 ## When a refusal counts
 
@@ -65,4 +65,4 @@ Something permitted that does not work is high as well: people cannot do their w
 
 ## What it leaves behind
 
-Nothing that you can see. Accounts, companies, rows and files are removed, also if you stop the review half way, and whatever could not be removed is named. That is also looked for in tables that no key leads to, so rows that your app has written into a log of its own are named and stay. If the program is killed, the next review removes what carries its mark and what cannot be without that. Anything else that belongs to its accounts is set free and named, because it may be yours. Only one can run on a project at a time. Supabase keeps a line for a removed assistant with the time of its removal. Numbers of identity columns go on from where the review left them.
+Nothing that you can see. Accounts, companies, rows and files are removed, also if you stop the review half way, and whatever could not be removed is named. That is also looked for in tables that no key leads to, so rows that your app has written into a log of its own are named and stay. If the program is killed, the next review finds the notes and removes what was not there before. A row of others that the app had given to it is given back or set free. If it has to belong to somebody, it stays with the account of the review, and both are named. Only one can run on a project at a time. Supabase keeps a line for a removed assistant with the time of its removal. Numbers of identity columns go on from where the review left them.

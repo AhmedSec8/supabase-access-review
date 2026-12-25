@@ -78,6 +78,8 @@ class Field:
     """For a role that stands in a table of roles: the key of each there."""
     label: str = ""
     """As SQL: how the key of such a role is found by its name."""
+    copied: str = ""
+    """As SQL: how a new company gets the same roles as another one, if every company has its own."""
 
     @property
     def is_text(self) -> bool:
@@ -282,7 +284,7 @@ def team_of(db: psycopg.Connection[Any], tables: Tables) -> Team | None:
                 if not usual and not re.search(rf"\b{re.escape(company.name)}\b", rules):
                     continue  # such as the country of a person, which gives nobody any rights
                 likely = bool(PEOPLE_LIKE.search(table))
-                role = role_in(db, table, columns, tables)
+                role = role_in(db, table, columns, tables, company)
                 if role is company or (role and not likely and not ROLE_KEY.search(role.name)):
                     continue
                 score = 4 * bool(role) + 2 * bool(role and role.choices) + 2 * likely + 2 * usual + person.by_itself - max(0, len(columns) - 8)
@@ -335,10 +337,10 @@ def given_roles(db: psycopg.Connection[Any], tables: Tables) -> Given | None:
     return best[1] if best else None
 
 
-def role_in(db: psycopg.Connection[Any], table: str, columns: list[Field], tables: Tables) -> Field | None:
+def role_in(db: psycopg.Connection[Any], table: str, columns: list[Field], tables: Tables, company: Field | None = None) -> Field | None:
     """The column that says which role a person has, with the names of the roles, the one with the most rights first where that is known."""
     for one in columns:
-        if one.points_to in tables and ROLE_KEY.search(one.name) and (found := roles_in_table(db, one, tables[str(one.points_to)])):
+        if one.points_to in tables and ROLE_KEY.search(one.name) and (found := roles_in_table(db, one, tables[str(one.points_to)], company)):
             return found
     for one in columns:
         if ROLE_LIKE.search(one.name) and not one.points_to:
@@ -356,16 +358,25 @@ def role_in(db: psycopg.Connection[Any], table: str, columns: list[Field], table
     return None
 
 
-def roles_in_table(db: psycopg.Connection[Any], one: Field, columns: list[Field]) -> Field | None:
-    """The roles stand in a table of their own, and people point to them."""
+def roles_in_table(db: psycopg.Connection[Any], one: Field, columns: list[Field], company: Field | None) -> Field | None:
+    """The roles stand in a table of their own, and people point to them. Every company may have its own there."""
     key = next((other for other in columns if other.name == one.points_at), None)
     label = next((other for other in columns if other.is_text and LABEL.match(other.name)), key if key and key.is_text else None)
-    if key is None or label is None or one.points_to is None:
+    if key is None or label is None or one.points_to is None or one.points_to == (company.points_to if company else None):
         return None
-    rows = db.execute(f"select {label.sql}, {key.sql} from {quoted(one.points_to)} order by {key.sql} limit 20".encode()).fetchall()
+    of = next((other for other in columns if company and other.points_to == company.points_to), None)
+    rows = db.execute(f"select {label.sql}, {key.sql} from {quoted(one.points_to)} order by {key.sql} limit 200".encode()).fetchall()
+    table = named(one.points_to)
     one.labels = {str(name): value if isinstance(value, int) else str(value) for name, value in rows}
-    one.choices = sorted(one.labels, key=lambda name: bool(ORDINARY.search(name)))
-    one.label = f"(select {key.sql} from {named(one.points_to)} where {label.sql} = {{role}})"
+    one.choices = sorted(one.labels, key=lambda name: bool(ORDINARY.search(name)))[:20]
+    one.label = f"(select {key.sql} from {table} where {label.sql} = {{role}})"
+    if of:
+        same = ", ".join(other.sql for other in columns if other.writable and not other.key and other is not of)
+        another = f"(select {of.sql} from {table} where {of.sql} <> {{company}} group by {of.sql} order by count(*) desc limit 1)"
+        missing = f"not exists (select from {table} where {of.sql} = {{company}})"
+        copy = f"insert into {table} ({of.sql}, {same}) select {{company}}, {same} from {table} where {of.sql} = {another} and {missing} returning {key.sql}, {label.sql}"
+        one.copied = f"copied as ({copy}), roles as (select {key.sql}, {label.sql} from copied union all select {key.sql}, {label.sql} from {table} where {of.sql} = {{company}})"
+        one.label = f"(select {key.sql} from {table} where {of.sql} = {{company}} and {label.sql} = {{role}})"
     return one if one.choices else None
 
 
@@ -491,6 +502,8 @@ def insert(table: str, values: dict[str, str]) -> str:
 
 
 def highest(role: Field) -> Any:
+    if role.copied:  # every company has its own, also the one of the review
+        return f"{{{role.points_to}}}"
     return True if role.type == "boolean" else role.labels[role.choices[0]] if role.labels else role.choices[0]
 
 
@@ -579,6 +592,11 @@ def setup_of(db: psycopg.Connection[Any], team: Team, tables: Tables) -> Setup:
         members += f" on conflict ({team.person.sql}) do update set {', '.join(f'{one} = excluded.{one}' for one in changed)}"
     else:
         members += " on conflict do nothing"
+    if team.role and team.role.copied and team.role.label:  # the new roles are not in the table yet, as far as the same statement can see
+        table = team.role.label.split(" from ", 1)[1].split(" where ", 1)[0]
+        inside = team.role.label.replace(f" from {table} ", " from roles ")
+        inside = re.sub(r" where .*? and ", " where ", inside, count=1)
+        members = f"with {team.role.copied} {members.replace(team.role.label, inside)}"
     if team.role is None and team.given:
         members = f"with given as ({give_role(team.given, tables[team.given.table])}) {members}"
     about = f"where {team.company.sql} = {{company}} and {team.person.sql} = {{person}}"

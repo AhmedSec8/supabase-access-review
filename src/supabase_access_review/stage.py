@@ -24,8 +24,8 @@ import psycopg
 from psycopg import sql
 
 from .policy import PLACE, Policy, Table, has_place
-from .project import Caller, Project, ProjectError, name, told
-from .rows import Rows, State, adapted, among, key_text, one_row, shape
+from .project import Caller, Project, ProjectError, name, told, warn
+from .rows import Rows, Sign, State, adapted, key_text, shape
 
 LOCK = "hashtext('supabase-access-review')"
 UNIQUE = ("mark", "person", "company", "number")
@@ -79,6 +79,8 @@ class Stage:
     def _is_everything_there(self) -> None:
         """A name that is written wrongly must not look like a finding later."""
         for table, rules in self.policy.tables.items():
+            if not self.shapes[table].view and not self.shapes[table].key:
+                raise ProjectError(f'tables.{table}: it has no primary key, so the review cannot name a single row. Put it under "leave_out"')
             there = {column.name for column in self.shapes[table].columns}
             named = {
                 **dict.fromkeys(rules.change if isinstance(rules.change, dict) else []),
@@ -121,9 +123,9 @@ class Stage:
             raise ProjectError("Another review is running on this project. Try again when it has finished")
         self.keeper = keeper
         self.remove_earlier()
-        local = self.project.keys.local
-        self.rows.remember(self.project.db, everything=local)
-        self.rows.remember(keeper, everything=local)
+        self.rows.remember(self.project.db, self.run, everything=self.project.keys.local)
+        self.rows.remember_more(self.project.db)
+        self.rows.remember_more(keeper)
         for label in ["one"] if self.policy.single_people else ["one", "two"]:
             company = Company(label, f"review-{self.run}-{label}", number=10_000 + 2 * secrets.randbelow(8_000) + len(self.companies))
             self.companies.append(company)
@@ -133,7 +135,7 @@ class Stage:
                 company.id = self._sql(self.policy.setup.company, company, person=next(iter(company.people.values())))
                 if company.id is None:
                     raise ProjectError('setup.company has to end with "returning id", so that the review knows its company')
-                self.project.mark_person(next(iter(company.people.values())), {"access_review": self.run, "access_review_company": str(company.id)})
+                self._note()
             for role, person in company.people.items():
                 self._join(company, person, role)
                 self._enter(person)
@@ -146,11 +148,16 @@ class Stage:
             both = self._person("both", "both", first)
             self._join(self.one, both, first)
             self._enter(self._join(self.companies[1], both, last))
+        if any("{colleague}" in str([table.example, table.row, table.add_with]) for table in self.policy.tables.values()):
+            for company in self.companies:  # for something between two people. They try nothing, because nobody has said what they may
+                last = [*self.policy.roles][-1]
+                self._join(company, self._person("beside" if company is self.one else "other_beside", "beside", last), last)
         self.callers["stranger"] = Caller("stranger", "stranger")
         self._give_back()
         for company in self.companies:
             for table, rules in self.policy.tables.items():
                 company.rows[table] = self._example(table, rules, company)
+                self._note()
             for bucket, files in self.policy.files.items():
                 company.files[bucket] = str(self.fill(files.path, company, company.people.get(files.belongs_to or "")))
                 self.put_file(bucket, company.files[bucket], company.mark)
@@ -172,6 +179,15 @@ class Stage:
         """Some apps give something to every new account, such as the next free invitation. It belongs to others and goes back at once."""
         self.rows.forget_how()
         self.rows.give_back(self.project.db, self.rows.of_others(self.project.db))
+        self.rows.exchange(self.project.db)
+
+    def _note(self) -> None:
+        self.rows.note(self.project.db, [company.id for company in self.companies if company.id is not None], self.policy.setup.clean)
+
+    @property
+    def trying(self) -> list[Caller]:
+        """Everybody but those who are only there so that something can be between two people."""
+        return [caller for caller in self.callers.values() if caller.kind != "beside"]
 
     def _person(self, label: str, kind: str, role: str | None) -> Caller:
         email = self.address(label)
@@ -314,9 +330,7 @@ class Stage:
         people = {role: one.person for role, one in company.people.items()}
         rows = {table: next(iter(key.values())) for table, key in company.rows.items() if len(key) == 1}
         rows |= {f"{table}.{column}": value for table, key in company.rows.items() for column, value in key.items()}
-        # A second person beside the first, for something between two people.
-        second = self.callers.get(f"colleague_{first.role}" if company.label == "one" else "both") if first else None
-        beside = second or next((one for one in reversed(company.people.values()) if first and one.id != first.id), None)
+        beside = self.callers.get("beside" if company.label == "one" else "other_beside")
         own = {"company": company.id, "mark": company.mark, "number": company.number, "person": first.person if first else None}
         return {**rows, **people, **own, "colleague": beside.person if beside else None}
 
@@ -369,26 +383,27 @@ class Stage:
     def start(self) -> State:
         return self.rows.start
 
-    def _signs(self, table: str) -> list[sql.Composable]:
+    def _signs(self, table: str) -> list[Sign]:
         """
         How to know a row of this review by itself: an example, something of its companies or of its people, or a value that nobody
         else has, so that a row that somebody adds is found again.
         """
-        kinds = {column.name: column.type for column in self.rows.shapes[table].columns}
-        tests: list[sql.Composable] = [among(column, self.accounts, kinds[column]) for column in self.rows.shapes[table].people if self.accounts]
+        tests: list[Sign] = [{"column": column, "among": self.accounts} for column in self.rows.shapes[table].people]
         rules = self.policy.tables.get(table)
         if rules is None or not self.companies:
             return tests
-        tests += [one_row(company.rows[table]) for company in self.companies if table in company.keys]
+        tests += [{"key": company.rows[table]} for company in self.companies if table in company.keys]
         companies = [str(company.id) for company in self.companies if company.id is not None]
-        if rules.company and companies:
-            tests.append(among(rules.company, companies, kinds[rules.company]))
-        tests += [among(column, sorted(values), kinds[column]) for column, values in sorted(self.marked.get(table, {}).items())]
+        if rules.company:
+            tests.append({"column": rules.company, "among": companies})
+        tests += [{"column": column, "among": sorted(values)} for column, values in sorted(self.marked.get(table, {}).items())]
         for column, value in (rules.add_with or rules.example or {}).items():
             if has_place(value) and set(re.findall(PLACE, value)) <= {*UNIQUE, *self.policy.roles}:
                 filled = str(self.new_row(table, {column: value})[column])
                 if filled != "None":
-                    tests.append(among(column, self.accounts if filled in self.accounts else [filled, filled.upper(), filled.lower()], kinds[column]))
+                    tests.append({"column": column, "among": self.accounts if filled in self.accounts else [filled, filled.upper(), filled.lower()]})
+        for company in self.companies:  # the numbers of both, which stand in no text
+            tests += [{"column": column, "among": [value.replace("{number}", str(company.number))]} for column, value in (rules.example or {}).items() if "{number}" in str(value)]
         return tests
 
     def concerns(self, now: State, caller: Caller | None, *, own_is_fine: bool, table: str | None = None) -> bool:
@@ -408,32 +423,33 @@ class Stage:
 
     def _is_own(self, caller: Caller, table: str, row: dict[str, Any], now: State, *, own_is_fine: bool, aside: bool) -> bool:
         values = {str(value) for value in row.values() if value is not None}
-        known = self._company_of(table, row, now)
+        known = self._companies_of(table, row, now)
         ids = [str(company.id) for company in self.companies if company.id is not None]
         # Without a column for the company, its id tells something only if it is no small number, which can be anything else as well.
-        in_one = known == ids[0] if known and ids else bool(ids and len(ids[0]) > 8 and ids[0] in values)
+        in_one = ids[0] in known if known and ids else bool(ids and len(ids[0]) > 8 and ids[0] in values)
         if caller.kind in ("other", "other_assistant") and not in_one:
             theirs = self.companies[1]
-            if known == str(theirs.id) if known else ({theirs.mark} | ({str(theirs.id)} if len(str(theirs.id)) > 8 else set())) & values:
+            if str(theirs.id) in known if known else ({theirs.mark} | ({str(theirs.id)} if len(str(theirs.id)) > 8 else set())) & values:
                 return True
         if aside and caller.person in values and not in_one:
             return True
         return own_is_fine and caller.person in values and (not in_one or caller.kind in ALIVE)
 
-    def _company_of(self, table: str, row: dict[str, Any], now: State, depth: int = 0) -> str | None:
-        """The company of a row: out of its column, or out of the row that it points to, such as the contact of a reminder."""
+    def _companies_of(self, table: str, row: dict[str, Any], now: State, depth: int = 0) -> set[str]:
+        """The company of a row: out of its column, or out of all rows that it points to, such as the contact of a reminder."""
         rules = self.policy.tables.get(table)
         if rules and rules.company:
-            return None if row.get(rules.company) is None else str(row[rules.company])
-        for parent, found in self.rows.links.items() if depth < 4 else ():
-            for link in found:
-                if link.table != table or parent not in self.rows.shapes:
+            return set() if row.get(rules.company) is None else {str(row[rules.company])}
+        found = set()
+        for parent, links in self.rows.links.items() if depth < 4 else ():
+            for link in links:
+                if link.table != table or parent not in self.rows.shapes or parent == table:
                     continue
                 wanted = [row.get(column) for column in link.columns]
                 above = next((one for one in map(json.loads, now[parent].values()) if [one[column] for column in link.points_to] == wanted), None)
-                if above is not None and (company := self._company_of(parent, above, now, depth + 1)):
-                    return company
-        return None
+                if above is not None:
+                    found |= self._companies_of(parent, above, now, depth + 1)
+        return found
 
     def new_row(self, table: str, values: dict[str, Any] | None = None) -> dict[str, Any]:
         """What somebody sends to add a row. It is in the name of the person the example belongs to, whoever sends it."""
@@ -442,6 +458,12 @@ class Stage:
             values = rules.add_with if rules.add_with is not None else rules.example if rules.example is not None else rules.row
         filled: dict[str, Any] = self.fill(values, self.one, self.one.people.get(rules.belongs_to or ""))
         return filled
+
+    def names_a_person(self, table: str) -> bool:
+        """Whether what somebody adds there belongs to a person, so that it matters in whose name it is added."""
+        rules = self.policy.tables[table]
+        given = rules.add_with if rules.add_with is not None else rules.example
+        return given is not None and bool({str(value) for value in self.new_row(table).values()} & set(self.accounts))
 
     def restore(self, now: State) -> bool:
         """Back to the start. Says whether there was something to put back."""
@@ -490,35 +512,41 @@ class Stage:
         for company in self.companies:
             for bucket, path in company.files.items():
                 self._remove(f"the file {path} in {bucket}", partial(self.remove_file, bucket, path))
-        if self.project.keys.local:
-            self._remove("changes to other rows", lambda: self.rows.give_back(db))
-        else:
+        if not self.project.keys.local:
             told = self._remove("a look at other rows", lambda: self.rows.borrowed(db))
             self.left_behind += told if isinstance(told, list) else []
-        self._remove("rows of the review", lambda: self.rows.remove(db, self.accounts))
-        held = self._remove("a look at other rows", lambda: self.rows.held(db, self.accounts))
-        held = held if isinstance(held, set) else set(self.accounts)
-        self.left_behind += [f"the account {person}, because rows that were there before belong to it now" for person in self.accounts if person in held]
+        given = self._remove("rows of the review", lambda: self.rows.remove(db, self.accounts)) if self.rows.numbers else None
+        self.left_behind += given if isinstance(given, list) else []
+        if self.project.keys.local and self.rows.numbers:
+            self._remove("changes to other rows", lambda: self.rows.give_back(db))
         for company in reversed(self.companies):
             if self.policy.setup.clean and company.id is not None:
                 self._remove(f"the company {company.mark}", partial(self._sql, self.policy.setup.clean, company, person=next(iter(company.people.values()))))
         if self.assistant and not self._remove(f"the assistant {self.assistant}", partial(self.project.remove_assistant, self.assistant)):
             self.left_behind.append(f"the assistant {self.assistant}")
-        self._remove_accounts([person for person in self.accounts if person not in held])
-        if self.project.keys.local:  # once more, because removing an account can set off something as well
+        self._remove_accounts(self.accounts)
+        if self.project.keys.local and self.rows.numbers:  # once more, because removing an account can set off something as well
             changed = self._remove("changes to other rows", lambda: self.rows.give_back(db))
             self.left_behind += changed if isinstance(changed, list) else []
         ids = [str(company.id) for company in self.companies if company.id is not None and len(str(company.id)) > 20]
         traces = self._remove("traces", lambda: self.rows.traces(db, [f"review-{self.run}-", f"review{self.run}", *self.accounts, *ids], everywhere=self.project.keys.local))
         self.left_behind += traces if isinstance(traces, list) else []
         self.left_behind = list(dict.fromkeys(self.left_behind))
+        if self.rows.put_back:
+            warn("Put back as they were: " + ", ".join(f"{count} rows in {table}" for table, count in self.rows.put_back.items()))
+        self._remove("the notes about what was there before", lambda: self.rows.forget(db))
         with suppress(psycopg.Error):
             db.execute(f"select pg_advisory_unlock({LOCK})")
         self.keeper = None
 
     def _remove_accounts(self, accounts: list[str]) -> None:
         nobody = Company("", "")
+        found = self._remove("a look at other rows", lambda: self.rows.held(self.project.db, accounts))
+        held = found if isinstance(found, dict) else {person: ["one or the other table"] for person in accounts}
         for person in accounts:
+            if person in held:
+                self.left_behind.append(f"the account {person}, because rows in {', '.join(held[person])} still belong to it")
+                continue
             if self.policy.setup.forget:
                 self._remove(f"what belongs to the account {person}", partial(self._sql, self.policy.setup.forget, nobody, person=Caller("", "", None, None, person)))
             if not self._remove(f"the account {person}", partial(self.project.remove_person, person)):
@@ -533,41 +561,49 @@ class Stage:
             return True
 
     def remove_earlier(self) -> None:
-        """What a review has left here that was killed. No other one is running now, so nobody needs it."""
+        """
+        What a review has left here that was stopped by force. No other one is running now, so nobody needs it. Its notes say what
+        was there before. Without them only the accounts can be removed, and only those that nothing belongs to.
+        """
         db = self.project.db
-        rows = db.execute(
-            "select id::text, raw_app_meta_data ->> 'access_review', raw_app_meta_data ->> 'access_review_company' from auth.users "
-            "where raw_app_meta_data ? 'access_review' and email like '%review-%'"
-        ).fetchall()
-        runs = sorted({run for _, run, _ in rows if run and re.fullmatch("[0-9a-f]{8}", run)} - {self.run})
-        if not runs:
+        rows = db.execute("select id::text, raw_app_meta_data ->> 'access_review' from auth.users where raw_app_meta_data ? 'access_review' and email like '%review-%'").fetchall()
+        earlier = {person: run for person, run in rows if run and re.fullmatch("[0-9a-f]{8}", run) and run != self.run}
+        people = [*earlier]
+
+        def marks(table: str) -> list[Sign]:
+            texts = [f"review-{run}-{label}" for run in runs for label in ("one", "two")]
+            form = shape(db, table)
+            signs: list[Sign] = [{"column": column.name, "among": [*texts, *map(str.upper, texts)]} for column in form.columns if column.type.startswith(("text", "character"))]
+            return [*signs, *({"column": column, "among": people} for column in form.people)]
+
+        runs = sorted(set(earlier.values()))
+        found = self.rows.of_earlier(db, marks)
+        if found is None and not earlier:
             return
-        earlier = [(person, company) for person, run, company in rows if run in runs]
-        companies = [company for _, company in earlier if company]
-        marks = [f"review-{run}-{label}" for run in runs for label in ("one", "two")]
-
-        def signs(table: str) -> list[sql.Composable]:
-            texts = [column.name for column in self.rows.shapes[table].columns if column.type.startswith(("text", "character"))]
-            rules = self.policy.tables.get(table)
-            kinds = {column.name: column.type for column in self.rows.shapes[table].columns}
-            tests: list[sql.Composable] = [among(column, marks, kinds[column]) for column in texts]
-            needed = [column.name for column in self.rows.shapes[table].columns if not column.may_be_empty]
-            tests += [among(column, [person for person, _ in earlier], kinds[column]) for column in self.rows.shapes[table].people if column in needed]
-            return [*tests, among(rules.company, companies, kinds[rules.company])] if rules and rules.company and companies else tests
-
+        warn("An earlier review was stopped by force. Removing what it has left")
+        runs = sorted({*runs, *([found[1]] if found else [])})
         for bucket, path in db.execute("select bucket_id, name from storage.objects where name ~ %s", [f"review-({'|'.join(runs)})-"]).fetchall():
             self._remove(f"the file {path} in {bucket}", partial(self.remove_file, bucket, path))
-        told_of = self._remove("rows of an earlier review", lambda: self.rows.remove_earlier(db, signs, [person for person, _ in earlier]))
-        self.left_behind += told_of if isinstance(told_of, list) else []
-        for company in companies:
-            if self.policy.setup.clean:
-                self._remove(f"the company {company}", partial(self._sql, self.policy.setup.clean, Company("", "", id=company), person=Caller("", "")))
+        if found is not None:
+            old, _, companies, clean = found
+            told = self._remove("rows of an earlier review", lambda: old.remove(db, people))
+            self.left_behind += told if isinstance(told, list) else []
+            different = self._remove("a look at other rows", lambda: old.different(db))
+            if isinstance(different, list) and different:
+                also = "Rows of others in these tables are not as they were before that review. A trigger of the app has changed them, or somebody has worked there since"
+                warn(f"{also}: {', '.join(different)}")
+            if clean and clean == self.policy.setup.clean:
+                for company in companies:
+                    self._remove(f"the company {company}", partial(self._sql, clean, Company("", "", id=company), person=Caller("", "")))
         has_clients = db.execute("select to_regclass('auth.oauth_clients') is not null").fetchone()
         names = [f"Access review {run}" for run in runs]
         if has_clients and has_clients[0]:
             for (client,) in db.execute("select id::text from auth.oauth_clients where client_name = any (%s) and deleted_at is null", [names]).fetchall():
                 self._remove(f"the assistant {client}", partial(self.project.remove_assistant, client))
-        self._remove_accounts([person for person, _ in earlier])
+        self._remove_accounts(people)
+        words = [f"review-{run}-" for run in runs]
+        left = self._remove("traces", lambda: self.rows.traces(db, words, everywhere=self.project.keys.local))
+        self.left_behind += left if isinstance(left, list) else []
 
     def only_the_example(self, table: str) -> None:
         """Inside something that is rolled back: a rule that leaves nothing of the table to be touched but the example."""
