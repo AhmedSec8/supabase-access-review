@@ -14,8 +14,8 @@ from urllib.parse import quote
 import pytest
 
 from supabase_access_review.draft import beginning, draft
-from supabase_access_review.policy import Words, read
-from supabase_access_review.project import Caller, Keys, Project, local_keys
+from supabase_access_review.policy import Policy, Words, read
+from supabase_access_review.project import Caller, Keys, Project, ProjectError, local_keys
 from supabase_access_review.record import Severity
 from supabase_access_review.report import render
 from supabase_access_review.review import Review
@@ -196,6 +196,21 @@ APPS: dict[str, dict[str, Any]] = {
         "roles": ["user"],
         "public.notes": {"read": ["self"]},
     },
+    "twice": {  # two rows that are the same, and codes that are only unique
+        "roles": ["user"],
+        "public.profiles": {"read": ["self"]},
+        "public.notes": {"read": ["self"]},
+    },
+    "log": {  # a table without any key, written at every sign-up
+        "roles": ["user"],
+        "public.notes": {"read": ["self"], "remove": ["self"]},
+    },
+    "invites": {  # hardly any keys to the accounts, and one of these columns is called "whom"
+        "roles": ["owner", "admin", "member"],
+        "public.team_invitations": {"read": ["owner", "admin"], "add": ["owner", "admin"], "remove": ["owner", "admin"]},
+        "public.team_members": {"add": ["owner", "admin"], "change": ["owner"], "remove": ["owner", "self"]},
+        "public.reminders": {"read": ["self"], "add": ["self"]},
+    },
     "house": {  # whoever signs up takes over what belonged to somebody else
         "roles": ["user"],
         "public.profiles": {"read": ["self"]},
@@ -215,12 +230,19 @@ APPS: dict[str, dict[str, Any]] = {
         "public.documents": {"read": ["member"], "remove": ["member"]},
     },
 }
-LEFT_OUT = {"hook": {"public.role_permissions"}, "stats": {"public.site_stats"}, "nokey": {"public.invite_codes", "public.site_stats"}}
+LEFT_OUT = {
+    "hook": {"public.role_permissions"},
+    "stats": {"public.site_stats"},
+    "nokey": {"public.invite_codes", "public.site_stats"},
+    "twice": {"public.invite_codes", "public.site_stats"},
+    "log": {"public.sign_up_log"},
+}
 """Nothing but choices stands in there, there is only one row or no key. So a row of the review could not be told from others."""
 OPEN = {
     "secret": {"unlisted.view.public.latest"},  # a view that works with the rights of its owner, and shows strangers what the rules keep from them
     "ids": {"too_much.table.public.reminders.api.database.policy.forgets which"},  # the rule for adding does not ask which company
     "crm": {"too_much.table.public.contacts.api.database.policy.i"},  # somebody who works for both companies can take a contact along
+    "invites": {"too_much.table.public.tasks.api.database.policy.Members can update tasks"},  # somebody in two teams can take a task along
     "comments": {"too_much.table.public.comments.api.database.policy.forgets whose ticket"},  # everybody can comment on the tickets of others
     "desk": {"too_much.table.public.ticket_comments.database.policy.change own comments"},  # low: the rules let a comment be moved, and the API refuses it
     "market": {"too_much.table.public.listings.database.policy.change own listing"},  # low: the rules let a listing be marked as removed, and the API refuses it
@@ -338,8 +360,32 @@ def test_the_app_does_not_accept_a_new_account(project: Project, app: str) -> No
     assert policy.tables["public.orders"].read == ["self"]
 
 
+@pytest.mark.parametrize("app", ["invites"], indirect=True)
+def test_somebody_from_outside_invites_themselves(project: Project, app: str) -> None:
+    """Nothing in the database says that "invited_by" names an account. A rule that asks for nothing else is still found."""
+    policy = read(draft(project, app))
+    project.db.execute("""alter policy "Admins can invite" on public.team_invitations with check (invited_by = auth.uid())""")
+    result = Review(project, policy, "0" * 64, strength=False).run()
+    found = next(one for one in result.findings if one.thing == "public.team_invitations")
+    assert found.severity is Severity.CRITICAL
+    assert found.cause is not None
+    assert found.cause.policies == ["Admins can invite"]
+    assert {act.who for act in found.acts} >= {"role", "newcomer", "other"}
+
+
+def killed(project: Project, policy: Policy) -> str:
+    """A review that ends in the middle, as when its program is stopped by force. Says its name."""
+    one = Project(project.keys)
+    stage = Stage(one, policy, may_touch_rules=True)
+    stage.prepare()
+    assert stage.keeper is not None
+    stage.keeper.close()
+    one.close()
+    return stage.run
+
+
 @pytest.mark.parametrize("moment", ["at once", "later"])
-@pytest.mark.parametrize("app", ["lovable", "circle", "flag", "leads", "seats", "house", "nokey", "stats", "courses"], indirect=True)
+@pytest.mark.parametrize("app", ["lovable", "circle", "flag", "leads", "seats", "house", "nokey", "stats", "courses", "twice", "log", "invites"], indirect=True)
 def test_what_a_killed_review_has_left(project: Project, app: str, moment: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """
     The next one removes it, also where the app does not tell the database that a column names an account. What the app had given
@@ -347,22 +393,84 @@ def test_what_a_killed_review_has_left(project: Project, app: str, moment: str, 
     """
     policy = read(draft(project, app))
     before = everything(project)
-    killed = Project(project.keys)
-    stage = Stage(killed, policy, may_touch_rules=True)
+    stopped = Project(project.keys)
+    stage = Stage(stopped, policy, may_touch_rules=True)
     with monkeypatch.context() as patch:
         if moment == "at once":
             patch.setattr(stage, "_give_back", stage.rows.forget_how)
         stage.prepare()
     assert stage.keeper is not None
     stage.keeper.close()  # as the end of the program would have done
-    killed.close()
+    stopped.close()
     assert everything(project) != before
     result = Review(project, policy, "0" * 64, strength=False).run()
-    assert (result.findings, result.unclear, result.left_behind) == ([], [], [])
+    assert {finding.id for finding in result.findings} == OPEN.get(app, set())
+    assert (result.unclear, result.left_behind) == ([], [])
     now = everything(project)
     counted = {"public.site_stats"} & set(now)  # nobody knows any more whether a trigger has counted there or somebody has worked
     assert {table for table in now if now[table] != before[table]} == counted
     assert ("in these tables are not as they were before that review" in capsys.readouterr().err) is bool(counted)
+
+
+@pytest.mark.parametrize("app", ["ids"], indirect=True)
+def test_the_tables_were_filled_again_after_a_killed_review(project: Project, app: str) -> None:
+    """The numbers begin at the start again then, and a company of the owner has the one that a company of the review had."""
+    policy = read(draft(project, app))
+    ours = killed(project, policy)
+    project.db.execute(
+        "truncate public.organizations, public.memberships, public.contacts, public.reminders restart identity cascade; "
+        "insert into public.organizations (name) select 'Real ' || n from generate_series(1, 12) n; "
+        "insert into public.contacts (organization_id, name) select id, 'Somebody at ' || name from public.organizations; "
+        "insert into public.reminders (contact_id, body) select id, 'Call ' || name from public.contacts; delete from auth.users"
+    )
+    before = everything(project)
+    assert before["public.organizations"][0] == 12
+    result = Review(project, policy, "0" * 64, strength=False).run()
+    assert result.left_behind == []
+    assert ours not in str(result)
+    assert everything(project) == before
+
+
+@pytest.mark.parametrize("app", ["log"], indirect=True)
+def test_somebody_removes_a_row_after_a_killed_review(project: Project, app: str) -> None:
+    """In a table without a key nobody can tell that from a row that the app has given to the review. So it comes back, and that is said."""
+    project.db.execute("update public.sign_up_log set note = null")  # so that it looks like the one of a new account
+    policy = read(draft(project, app))
+    killed(project, policy)
+    project.db.execute("delete from public.sign_up_log where user_id::text like '8888%'")
+    result = Review(project, policy, "0" * 64, strength=False).run()
+    assert [one for one in result.left_behind if "1 rows in public.sign_up_log, which were gone and are back" in one]
+    assert everything(project)["public.sign_up_log"][0] == 2
+
+
+@pytest.mark.parametrize("app", ["house"], indirect=True)
+def test_the_notes_are_not_whole(project: Project, app: str) -> None:
+    """All that they do not name would look new. So nothing but the accounts goes, and only those that nothing belongs to."""
+    policy = read(draft(project, app))
+    leads = "select company from public.leads where company not like 'review-%' order by 1"
+    before = project.db.execute(leads).fetchall()
+    killed(project, policy)
+    kinds = project.db.execute("select distinct relpersistence::text from pg_class where relnamespace = 'supabase_access_review'::regnamespace and relkind = 'r'").fetchall()
+    assert kinds == [("p",)]  # others would be empty after a crash of the database
+    for (table,) in project.db.execute("select tablename from pg_tables where schemaname = 'supabase_access_review' and tablename like 'before%'").fetchall():
+        project.db.execute(f"truncate supabase_access_review.{table}".encode())
+    result = Review(project, policy, "0" * 64, strength=False).run()
+    assert any("are not whole" in one for one in result.left_behind)
+    assert any("rows in public.leads that the app itself has written" in one for one in result.left_behind)
+    assert project.db.execute(leads).fetchall() == before
+
+
+@pytest.mark.parametrize("app", ["log"], indirect=True)
+def test_a_schema_with_the_name_of_the_notes(project: Project, app: str) -> None:
+    """It is not of a review, so it is not touched."""
+    policy = read(draft(project, app))
+    project.db.execute("create schema supabase_access_review; create table supabase_access_review.mine as select 1 as one")
+    try:
+        with pytest.raises(ProjectError, match="that no review has made"):
+            Review(project, policy, "0" * 64, strength=False).run()
+        assert project.db.execute("select one from supabase_access_review.mine").fetchall() == [(1,)]
+    finally:
+        project.db.execute("drop schema supabase_access_review cascade")
 
 
 @pytest.mark.parametrize("app", ["leads", "seats", "house", "nokey"], indirect=True)
@@ -371,14 +479,14 @@ def test_a_killed_review_of_a_project_elsewhere(project: Project, app: str, monk
     monkeypatch.setattr(Keys, "local", property(lambda _: False))
     policy = read(draft(project, app, beginning("authorization: {en: A test}", "start.yaml")))
     before = everything(project)
-    killed = Project(project.keys)
-    stage = Stage(killed, policy, may_touch_rules=False)
+    stopped = Project(project.keys)
+    stage = Stage(stopped, policy, may_touch_rules=False)
     with monkeypatch.context() as patch:
         patch.setattr(stage, "_give_back", stage.rows.forget_how)
         stage.prepare()
     assert stage.keeper is not None
     stage.keeper.close()
-    killed.close()
+    stopped.close()
     result = Review(project, policy, "0" * 64, strength=False).run()
     assert (result.findings, result.unclear) == ([], [])
     assert result.left_behind

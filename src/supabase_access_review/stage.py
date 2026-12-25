@@ -25,7 +25,7 @@ from psycopg import sql
 
 from .policy import PLACE, Policy, Table, has_place
 from .project import Caller, Project, ProjectError, name, told, warn
-from .rows import Rows, Sign, State, adapted, key_text, shape
+from .rows import Rows, Sign, State, adapted, is_short, key_text, shape
 
 LOCK = "hashtext('supabase-access-review')"
 UNIQUE = ("mark", "person", "company", "number")
@@ -182,7 +182,7 @@ class Stage:
         self.rows.exchange(self.project.db)
 
     def _note(self) -> None:
-        self.rows.note(self.project.db, [company.id for company in self.companies if company.id is not None], self.policy.setup.clean)
+        self.rows.note(self.project.db, [(company.id, company.mark) for company in self.companies if company.id is not None], self.policy.setup.clean)
 
     @property
     def trying(self) -> list[Caller]:
@@ -528,7 +528,7 @@ class Stage:
         if self.project.keys.local and self.rows.numbers:  # once more, because removing an account can set off something as well
             changed = self._remove("changes to other rows", lambda: self.rows.give_back(db))
             self.left_behind += changed if isinstance(changed, list) else []
-        ids = [str(company.id) for company in self.companies if company.id is not None and len(str(company.id)) > 20]
+        ids = [str(company.id) for company in self.companies if company.id is not None and not is_short(company.id)]
         traces = self._remove("traces", lambda: self.rows.traces(db, [f"review-{self.run}-", f"review{self.run}", *self.accounts, *ids], everywhere=self.project.keys.local))
         self.left_behind += traces if isinstance(traces, list) else []
         self.left_behind = list(dict.fromkeys(self.left_behind))
@@ -577,8 +577,9 @@ class Stage:
             return [*signs, *({"column": column, "among": people} for column in form.people)]
 
         runs = sorted(set(earlier.values()))
-        found = self.rows.of_earlier(db, marks)
-        if found is None and not earlier:
+        noted = self._remove("the rows of an earlier review", lambda: self.rows.of_earlier(db, marks))
+        found = noted if isinstance(noted, tuple) else None
+        if noted is None and not earlier:
             return
         warn("An earlier review was stopped by force. Removing what it has left")
         runs = sorted({*runs, *([found[1]] if found else [])})

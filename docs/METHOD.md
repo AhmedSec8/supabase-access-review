@@ -11,7 +11,9 @@ An answer is not believed. After each attempt the rows of the review are read by
 
 ## Data that was there before
 
-Before the review adds anything, it notes the keys of all rows in the tables it has to do with, in a schema of its own, `access_review`, that nobody else may use and that is removed at the end. A row from this list is never removed. Some apps give something of others to every new account, such as the next free invitation, or count something in a row that the example points to. What was given to the review goes back at once, as it was.
+Before the review adds anything, it notes the keys of all rows in the tables it has to do with, in a schema of its own, `supabase_access_review`, that nobody else may use and that is removed at the end. A row from this list is never removed. Some apps give something of others to every new account, such as the next free invitation, or count something in a row that the example points to. What was given to the review goes back at once, as it was.
+
+If a review is stopped by force, or the computer goes down with the database, these notes are still there. The next review reads them, removes what is left of the one before and gives back what the app had given to it. If somebody has emptied and filled the tables in between, a company with the number 1 may be another one by then, so it is only removed if it still has the name that the review gave it. In a table without any key nobody can tell a row that the app has given away from one that somebody has removed since. It comes back then, and the report says so.
 
 On your own computer all other rows are put back as they were too, at the end, and the review says in which tables. So do not work in the app at the same time. On a project elsewhere nobody can know who has changed them, so the review touches nothing there and says which rows that it has pointed to are different now. What stands in the rows is not kept there for longer than the connection lasts. Of a table with more than 50,000 rows only the keys are noted.
 

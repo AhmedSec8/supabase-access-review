@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -32,15 +33,23 @@ Sign = dict[str, Any]
 Signs = Callable[[str], list[Sign]]
 """How to know a row of the review in a table by itself. Whatever hangs on such a row is one as well."""
 
-NOTES = "access_review"
+NOTES = "supabase_access_review"
 """The schema in which a review writes down what was there before."""
 
 ACCOUNTS = "auth.users"
-USER_LIKE = re.compile(r"^(user|owner|author|creator|auth|auth_user)_?id$|^(created|owned|added|uploaded)_?by(_?id)?$|^(uid|user|owner|author|creator)$", re.IGNORECASE)
+USER_LIKE = re.compile(
+    r"^(\w+_)?(user|owner|author|creator|auth|sender|recipient|receiver|assignee|inviter|reviewer)_?id$"
+    r"|^(\w+_|(creat|own|add|upload|invit|assign|approv|updat|modif|chang|review|request|submit|post|delet)\w*)by(_?(user_?)?id)?$"
+    r"|^(uid|user|owner|author|creator|sender|recipient|assignee)$|^assigned_?to(_?id)?$",
+    re.IGNORECASE,
+)
 """How a column is usually called that names an account. Many apps do not tell the database that it does."""
+ME = r"\(?(?:\( ?SELECT auth\.uid\(\) AS \w+\)|auth\.uid\(\))\)?(?:::\w+)?"
+IS_ME = re.compile(rf"""(?:(?:(\w+|"[^"]+")\.)?(\w+|"[^"]+")\)?(?:::\w+)? = {ME})|(?:{ME} = \(?(?:(\w+|"[^"]+")\.)?(\w+|"[^"]+"))""")
+"""Where a rule asks whether a column is the person who has signed in, as the database writes it."""
 MANY = 50_000
 """Of a table with more rows than this only the keys are remembered."""
-NOT_OURS = "^(auth|storage|realtime|vault|extensions|net|cron|graphql|graphql_public|pgbouncer|information_schema|pg_.*|pgsodium.*|supabase_.*|access_review|_.*)$"
+NOT_OURS = "^(auth|storage|realtime|vault|extensions|net|cron|graphql|graphql_public|pgbouncer|information_schema|pg_.*|pgsodium.*|supabase_.*|_.*)$"
 
 
 @dataclass(frozen=True)
@@ -103,6 +112,10 @@ class Rows:
         """Under which number the notes about a table stand."""
         self.put_back: dict[str, int] = {}
         """How many rows of others something in the app had changed."""
+        self.stands: dict[str, str | None] = {}
+        """In which table a company with a short number stands, if its name has the mark."""
+        self.earlier = False
+        """Whether these are the rows of a review that was stopped by force. Somebody may have worked here since."""
         self._ask: bytes = b""
 
     def _add_what_hangs_on_them(self, db: psycopg.Connection[Any]) -> None:
@@ -126,7 +139,8 @@ class Rows:
             "group by 1 order by 1",
             [NOT_OURS],
         ).fetchall()
-        return [table for table, columns in rows if any(map(USER_LIKE.search, columns))]
+        asked = people_in_rules(db)
+        return [table for table, columns in rows if any(map(USER_LIKE.search, columns)) or table in asked]
 
     # What was there before ----------------------------------------------------------------------------------------------------
 
@@ -151,14 +165,16 @@ class Rows:
         with db.transaction():
             self.forget(db)
             db.execute(f"create schema {NOTES}")
-            db.execute(f"create table {NOTES}.journal (run text, everything boolean, tables jsonb, signs jsonb, companies jsonb, clean text)")
-            keys = [[table, form.key] for table, form in forms.items()]
-            db.execute(f"insert into {NOTES}.journal values (%s, %s, %s, '{{}}', '[]', null)", [run, everything, Jsonb(keys)])
+            noted = []
             for table, form in forms.items():
                 whole = self._if_not_too_many(db, table) if everything else sql.SQL("null::text")
-                query = sql.SQL("create unlogged table {} as select {} as key, {} as row from {} t")
-                db.execute(query.format(self._before(table), key_text(form.key), whole, name(table)))
+                # No unlogged ones, which are empty after a crash of the database. All that was there before would look new then.
+                query = sql.SQL("create table {} as select {} as key, {} as row from {} t")
+                count = db.execute(query.format(self._before(table), key_text(form.key), whole, name(table))).rowcount
                 db.execute(sql.SQL("create index on {} using hash (key)").format(self._before(table)))
+                noted.append([table, form.key, count])
+            db.execute(f"create table {NOTES}.journal (run text, everything boolean, tables jsonb, signs jsonb, companies jsonb, clean text)")
+            db.execute(f"insert into {NOTES}.journal values (%s, %s, %s, '{{}}', '[]', null)", [run, everything, Jsonb(noted)])
 
     def remember_more(self, db: psycopg.Connection[Any]) -> None:
         """What stands in the rows, if that is only for this connection to know."""
@@ -176,33 +192,71 @@ class Rows:
         count = db.execute(sql.SQL("select count(*) from (select from {} limit {}) x").format(name(table), MANY + 1)).fetchone()
         return sql.SQL("to_jsonb(t)::text" if count and count[0] <= MANY else "null::text")
 
-    def note(self, db: psycopg.Connection[Any], companies: list[Any], clean: str | None) -> None:
-        """How to know the rows of this review, for the next one, should this one be stopped by force."""
+    def note(self, db: psycopg.Connection[Any], companies: list[tuple[Any, str]], clean: str | None) -> None:
+        """How to know the rows of this review, for the next one, should this one be stopped by force. A company comes with its mark."""
         signs = {table: self.signs(table) for table in self.shapes}
-        db.execute(f"update {NOTES}.journal set signs = %s, companies = %s, clean = %s", [Jsonb(signs), Jsonb([str(one) for one in companies]), clean])
+        for one, mark in companies:
+            if str(one) not in self.stands:
+                self.stands[str(one)] = self._that_holds(db, str(one), mark) if is_short(one) else None
+        known = [[str(one), self.stands[str(one)], mark] for one, mark in companies]
+        db.execute(f"update {NOTES}.journal set signs = %s, companies = %s, clean = %s", [Jsonb(signs), Jsonb(known), clean])
+
+    def _that_holds(self, db: psycopg.Connection[Any], key: str, mark: str) -> str | None:
+        """The table with such a key and the mark in the same row, which is where a company stands."""
+        forms = {**self.shapes, **self.aside}
+        return next((table for table, form in forms.items() if len(form.key) == 1 and self._holds(db, table, form.key[0], key, mark)), None)
 
     @staticmethod
-    def forget(db: psycopg.Connection[Any]) -> None:
-        db.execute(f"drop schema if exists {NOTES} cascade")
+    def _holds(db: psycopg.Connection[Any], table: str, column: str, key: str, mark: str) -> bool:
+        try:
+            query = sql.SQL("select from {} t where {} and position({} in lower(t::text)) > 0").format(name(table), one_row({column: key}), sql.Literal(mark.lower()))
+            with db.transaction():
+                return bool(db.execute(query).rowcount)
+        except psycopg.Error:
+            return False  # it has a key of another kind
+
+    @staticmethod
+    def _is_noted(db: psycopg.Connection[Any]) -> bool:
+        there = db.execute("select to_regclass(%s) is not null", [f"{NOTES}.journal"]).fetchone()
+        return bool(there and there[0])
+
+    @classmethod
+    def forget(cls, db: psycopg.Connection[Any]) -> None:
+        if cls._is_noted(db):
+            db.execute(f"drop schema {NOTES} cascade")
+        elif db.execute("select from pg_namespace where nspname = %s", [NOTES]).rowcount:
+            raise ProjectError(f"The database has a schema {NOTES} that no review has made. The review needs this name for its notes")
 
     @classmethod
     def of_earlier(cls, db: psycopg.Connection[Any], more: Signs) -> tuple[Rows, str, list[str], str | None] | None:
         """The rows of a review that was stopped by force, its name, its companies, and how these are removed. [more] are signs that hold for all."""
-        there = db.execute("select to_regclass(%s) is not null", [f"{NOTES}.journal"]).fetchone()
-        journal = db.execute(f"select run, everything, tables, signs, companies, clean from {NOTES}.journal").fetchone() if there and there[0] else None
+        journal = db.execute(f"select run, everything, tables, signs, companies, clean from {NOTES}.journal").fetchone() if cls._is_noted(db) else None
         if journal is None:
             return None
         run, everything, tables, signs, companies, clean = journal
         numbers, shapes = {}, {}
-        for number, (table, key) in enumerate(tables):
+        for number, (table, key, count) in enumerate(tables):
+            there = db.execute(sql.SQL("select count(*) from {}").format(sql.Identifier(NOTES, f"before_{number}"))).fetchone()
+            if not there or there[0] != count:
+                raise ProjectError(f"Its notes about {table} are not whole. Nothing but its accounts is removed")
             with suppress(ProjectError):  # it is gone by now
                 form = shape(db, table)
                 if form.key == key:
                     numbers[table], shapes[table] = number, form
-        found = cls(db, {table: form for table, form in shapes.items() if table in signs}, lambda table: [*signs.get(table, []), *more(table)])
+        # Somebody may have emptied the tables since. Then a company with a short number, such as 1, can be another one by now.
+        lost = {one for one, table, mark in companies if table and not (table in shapes and cls._holds(db, table, shapes[table].key[0], one, mark))}
+        unknown = {one for one, table, _ in companies if table is None}
+
+        def still(table: str) -> list[Sign]:
+            there = signs.get(table, [])
+            found: list[Sign] = [{**sign, "among": [one for one in sign["among"] if one not in lost]} for sign in there if "among" in sign]
+            found += [sign for sign in there if "key" in sign and any(not is_short(value) or str(value) in unknown for value in sign["key"].values())]
+            return [*found, *more(table)]
+
+        found = cls(db, {table: form for table, form in shapes.items() if table in signs}, still)
         found.shapes = {table: form for table, form in found.shapes.items() if table in numbers}
-        found.numbers, found.everything, found.noted = numbers, everything, everything
-        return found, run, companies, clean
+        found.numbers, found.everything, found.noted, found.earlier = numbers, everything, everything, True
+        return found, run, [one for one, *_ in companies if one not in lost], clean
 
     def _before(self, table: str) -> sql.Identifier:
         return sql.Identifier(NOTES, f"before_{self.numbers[table]}")
@@ -350,34 +404,52 @@ class Rows:
                     found.setdefault(person, []).append(table)
         return found
 
-    def exchange(self, db: psycopg.Connection[Any]) -> None:
+    def exchange(self, db: psycopg.Connection[Any]) -> list[str]:
         """
         In a table without a key, a row that the app has given to the review looks like a new one, and the old one is gone. So the
         most similar one of those that are gone takes its place again.
         """
         self.unsure = set()
+        told = []
+        now = self.now(db) if any(not form.key for form in self.shapes.values()) else {}
         for table, form in self.shapes.items():
-            if form.key or not (new := self.now(db)[table]):
+            ours = {key for key in now.get(table, {}) if key not in self.start.get(table, {})} if not form.key else set()
+            if not ours or not (gone := self._gone(db, table)):
                 continue
-            new = {key: row for key, row in new.items() if key not in self.start.get(table, {})}
-            gone = self._gone(db, table)
-            pairs = similar([row for row in gone if row is not None], new)
+            pairs = similar([row for row in gone if row is not None], [(key, row) for key, row in self._more_often(db, table) if key in ours])
             self._swap(db, table, pairs)
             if None in gone:  # it was not noted what stood there
-                self.unsure |= {(table, key) for key in new if key not in pairs}
+                self.unsure |= {(table, key) for key in ours - {key for key, _ in pairs}}
+            of_somebody = [row for _, row in pairs if any(json.loads(row).get(column) for column in form.people)]
+            if self.earlier and of_somebody:
+                told.append(f"{len(of_somebody)} rows in {table}, which were gone and are back. The app may have given them to the review, or somebody has removed them since")
+        return told
 
     def _gone(self, db: psycopg.Connection[Any], table: str) -> list[str | None]:
-        query = sql.SQL("select {} from {} b {} where not exists (select from {} t where {} = b.key)")
-        content = sql.SQL("left join {} c on c.key = b.key").format(self._content(table)) if self.noted else sql.SQL("")
-        rows = db.execute(query.format(sql.SQL("c.row" if self.noted else "null"), self._before(table), content, name(table), key_text([]))).fetchall()
-        return [row for (row,) in rows]
+        """Of a table without a key, the rows that are not there any more, or less often than before."""
+        query = sql.SQL(
+            "select b.row, b.n - coalesce(t.n, 0) from (select key, min(row) as row, count(*) as n from {} group by key) b "
+            "left join (select {} as key, count(*) as n from {} t group by 1) t on t.key = b.key where b.n > coalesce(t.n, 0) order by 1"
+        )
+        before = self._content(table) if self.noted else self._before(table)
+        return [row for row, count in db.execute(query.format(before, key_text([]), name(table))).fetchall() for _ in range(count)]
 
-    def _swap(self, db: psycopg.Connection[Any], table: str, pairs: dict[str, str]) -> None:
-        """Another row for the one with the key."""
+    def _more_often(self, db: psycopg.Connection[Any], table: str) -> list[tuple[str, str]]:
+        """Of a table without a key, the rows that are new, or there more often than before."""
+        query = sql.SQL(
+            "select t.key, t.row, t.n - coalesce(b.n, 0) from (select {} as key, min(to_jsonb(t)::text) as row, count(*) as n from {} t group by 1) t "
+            "left join (select key, count(*) as n from {} group by key) b on b.key = t.key where t.n > coalesce(b.n, 0) order by 2"
+        )
+        return [(key, row) for key, row, count in db.execute(query.format(key_text([]), name(table), self._before(table))).fetchall() for _ in range(count)]
+
+    def _swap(self, db: psycopg.Connection[Any], table: str, pairs: list[tuple[str, str]]) -> None:
+        """Of a table without a key: another row for each one with the key, and not for all that are the same."""
         with db.transaction():
             db.execute("set local session_replication_role = replica")
-            self._drop(db, table, pairs)
-            for row in pairs.values():
+            for key, count in Counter(key for key, _ in pairs).items():
+                query = sql.SQL("delete from {0} t where (t.tableoid, t.ctid) in (select t.tableoid, t.ctid from {0} t where {1} = {2} limit {3})")
+                db.execute(query.format(name(table), key_text([]), sql.Literal(key), sql.Literal(count)))
+            for _, row in pairs:
                 self._write(db, table, self.shapes.get(table) or self.aside[table], row)
 
     def give_back(self, db: psycopg.Connection[Any], only: Iterable[tuple[str, str]] | None = None) -> list[str]:
@@ -420,15 +492,13 @@ class Rows:
         gone = [row for row in self._gone(db, table) if row is not None]
         if not gone:
             return 0
-        query = sql.SQL("select {}, to_jsonb(t)::text from {} t where not exists (select from {} b where b.key = {})")
-        new = dict(db.execute(query.format(key_text([]), name(table), self._before(table), key_text([]))).fetchall())
-        pairs = dict(zip(new, gone, strict=True)) if len(new) == len(gone) else similar(gone, new)
+        new = self._more_often(db, table)
+        pairs = [(key, row) for (key, _), row in zip(new, gone, strict=True)] if len(new) == len(gone) else similar(gone, new)
         self._swap(db, table, pairs)
         with db.transaction():
             db.execute("set local session_replication_role = replica")
-            for row in gone:
-                if row not in pairs.values():
-                    self._write(db, table, self.shapes.get(table) or self.aside[table], row)
+            for row in (Counter(gone) - Counter(row for _, row in pairs)).elements():
+                self._write(db, table, self.shapes.get(table) or self.aside[table], row)
         return len(gone)
 
     def different(self, db: psycopg.Connection[Any]) -> list[str]:
@@ -436,6 +506,9 @@ class Rows:
         found = []
         for table in self.numbers if self.everything else ():
             form = self.shapes.get(table) or self.aside.get(table) or shape(db, table)
+            if not form.key:
+                found += [table] if any(self._gone(db, table)) else []
+                continue
             query = sql.SQL("select from {} b left join {} t on {} = b.key where b.row is not null and to_jsonb(t)::text is distinct from b.row limit 1")
             if db.execute(query.format(self._before(table), name(table), key_text(form.key))).rowcount:
                 found.append(table)
@@ -474,10 +547,10 @@ class Rows:
 
     def remove(self, db: psycopg.Connection[Any], people: list[str]) -> list[str]:
         """Everything of this review. Says what of others could not be given back as it was."""
-        self.exchange(db)
+        told = self.exchange(db)
         self.now(db)
         self.give_back(db, self.taken)
-        told = self._let_go(db, people)
+        told += self._let_go(db, people)
         for _ in range(5):  # what hangs on something that hangs on something ...
             found = self.now(db)
             stay = self.unsure | self._what_others_need(db, found)
@@ -611,7 +684,8 @@ def shape(db: psycopg.Connection[Any], table: str) -> Shape:
         [oid],
     ).fetchall()
     linked = {one for one, _ in points}
-    usual = [one for one, kind, *_ in columns if one not in linked and USER_LIKE.search(one) and kind.startswith(("uuid", "text", "character"))]
+    asked = people_in_rules(db, table).get(table, set())
+    usual = [one for one, kind, *_ in columns if one not in linked and (USER_LIKE.search(one) or one in asked) and kind.startswith(("uuid", "text", "character"))]
     constraints = db.execute(
         "select conname from pg_constraint where conrelid = %s union select x.relname from pg_index i join pg_class x on x.oid = i.indexrelid where i.indrelid = %s", [oid, oid]
     ).fetchall()
@@ -623,6 +697,22 @@ def shape(db: psycopg.Connection[Any], table: str) -> Shape:
         points=[*(one for one, _ in points), *usual],
         constraints=frozenset(one for (one,) in constraints),
     )
+
+
+def people_in_rules(db: psycopg.Connection[Any], table: str | None = None) -> dict[str, set[str]]:
+    """The columns of each table that its rules compare with the person who has signed in. So they name an account, whatever they are called."""
+    rows = db.execute(
+        "select n.nspname || '.' || c.relname, c.relname, concat_ws(' ', pg_get_expr(p.polqual, c.oid), pg_get_expr(p.polwithcheck, c.oid)) "
+        "from pg_policy p join pg_class c on c.oid = p.polrelid join pg_namespace n on n.oid = c.relnamespace "
+        "where n.nspname !~ %s and (%s::text is null or c.oid = to_regclass(%s))",
+        [NOT_OURS, table, table and quoted(table)],
+    ).fetchall()
+    found: dict[str, set[str]] = {}
+    for one, short, text in rows:
+        for before, first, after, second in IS_ME.findall(text):
+            if (before or after).strip('"') in ("", short):
+                found.setdefault(one, set()).add((first or second).strip('"'))
+    return found
 
 
 def other_key(db: psycopg.Connection[Any], table: str, oid: int) -> list[tuple[str]]:
@@ -641,17 +731,22 @@ def other_key(db: psycopg.Connection[Any], table: str, oid: int) -> list[tuple[s
     return []
 
 
-def similar(gone: list[str], new: dict[str, str]) -> dict[str, str]:
-    """For each new row the one that is gone and has most in common with it, if that is at least half of it."""
-    left, pairs = list(gone), {}
-    for key, row in new.items():
+def similar(gone: list[str], new: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """For each new row its key and the one that is gone and has most in common with it, if that is at least half of it."""
+    left, pairs = list(gone), []
+    for key, row in new:
         fields = json.loads(row)
         common = {one: sum(value == fields.get(column) for column, value in json.loads(one).items()) for one in left}
         best = max(common, key=lambda one: common[one], default=None)
         if best is not None and 2 * common[best] >= len(fields):
-            pairs[key] = best
+            pairs.append((key, best))
             left.remove(best)
     return pairs
+
+
+def is_short(value: object) -> bool:
+    """A number that is counted up. Unlike a random one, another row can have it later."""
+    return len(str(value)) <= 20
 
 
 # Pieces of SQL -----------------------------------------------------------------------------------------------------------------------

@@ -15,7 +15,7 @@ from typing import Any
 import psycopg
 
 from .policy import PLACE, Setup, has_place
-from .rows import ACCOUNTS, NOT_OURS, USER_LIKE, adapted, quoted
+from .rows import ACCOUNTS, NOT_OURS, USER_LIKE, adapted, people_in_rules, quoted
 
 ROLE_LIKE = re.compile(r"(^|_)(role|type|level|kind|rank|position)$|Role$")
 ROLE_KEY = re.compile(r"(^|_)role(_?(id|key|name|slug|code))?$|[rR]oleId$")
@@ -32,6 +32,8 @@ ADMIN_LIKE = re.compile(r"^(?:is_?)?((?:super_?)?(?:admin|administrator|staff|mo
 """A column with yes or no that makes somebody more than the others."""
 COMPANY_LIKE = re.compile(r"compan|org|team|tenant|workspace|account|business|agenc|firm|group|club|school|clinic|shop|store|household|famil|customer|client", re.IGNORECASE)
 PEOPLE_LIKE = re.compile(r"member|team|user|staff|people|profile|employee|role|admin", re.IGNORECASE)
+BY = re.compile(r"by(_?(user_?)?id)?$", re.IGNORECASE)
+"""Who has done something with a row, such as invited_by. It says nothing about whose row it is."""
 SAMPLE = "review-0a1b2c3d-one"
 WORDS = (
     *("{mark}", "{mark}@example.com", "https://example.com/{mark}", "+10000000000", "ABC", "AB", "abc", "en", "USD", "US", "A", "1", "12345"),
@@ -173,10 +175,10 @@ def fields(db: psycopg.Connection[Any], table: str) -> list[Field]:
         """,
         [quoted(table)],
     ).fetchall()
-    found = []
+    found, asked = [], people_in_rules(db, table).get(table, set())
     for name, as_sql, kind, needed, points, labels, checks, alone, key, by_itself, may_be_empty, writable, base in rows:
         points_to, points_at = points or (None, None)
-        if points_to is None and kind == "uuid" and not key and USER_LIKE.search(name):
+        if points_to is None and kind == "uuid" and ((USER_LIKE.search(name) and not key) or name in asked):
             points_to, points_at = ACCOUNTS, "id"  # many apps leave the key to the accounts away, and call the column by its usual name
         choices = list(labels) or listed_in(checks)
         one = Field(name, as_sql, kind, needed, points_to, points_at, None, choices, alone, key, by_itself, may_be_empty, base, writable)
@@ -276,7 +278,7 @@ def team_of(db: psycopg.Connection[Any], tables: Tables) -> Team | None:
     rules = " ".join(text for text, by_trigger in rules_of(db) if not by_trigger)
     best: tuple[int, Team] | None = None
     for table, columns in tables.items():
-        people = [one for one in columns if one.points_to == ACCOUNTS]
+        people = [one for one in columns if one.points_to == ACCOUNTS and not BY.search(one.name)]
         others = [one for one in columns if one.points_to and one.points_to != ACCOUNTS and one.points_to in tables and one.points_to != table]
         for person in people:
             for company in others:
@@ -323,7 +325,7 @@ def given_roles(db: psycopg.Connection[Any], tables: Tables) -> Given | None:
     rules = " ".join(text for text, _ in rules_of(db))
     best: tuple[int, Given] | None = None
     for table, columns in tables.items():
-        person = next((one for one in columns if one.points_to == ACCOUNTS), None)
+        person = next((one for one in columns if one.points_to == ACCOUNTS and not BY.search(one.name)), None)
         role = role_in(db, table, columns, tables) if person and PEOPLE_LIKE.search(table) else None
         if not person or not role or not role.choices:
             continue
@@ -388,6 +390,12 @@ def roles_in_token(db: psycopg.Connection[Any]) -> tuple[str, list[str]] | None:
         named = list(dict.fromkeys(word for name, words in found if name == field_name for word in re.findall(r"'([^']+)'", words)))
         return field_name, named if any(map(ORDINARY.search, named)) else [*named, "user"]
     return None
+
+
+def whose(columns: list[Field], among: Collection[str] | None = None) -> str | None:
+    """The column that says to whom a row belongs. Who has added it is asked only if there is no other."""
+    people = [one.name for one in columns if one.points_to == ACCOUNTS and (among is None or one.name in among)]
+    return next((one for one in people if not BY.search(one)), next(iter(people), None))
 
 
 def value_for(one: Field, team: Team | None) -> Any:

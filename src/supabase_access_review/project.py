@@ -224,7 +224,16 @@ class Project:
         return person
 
     def remove_person(self, person: str) -> bool:
-        return self.as_owner("DELETE", f"/auth/v1/admin/users/{person}").status_code < 300
+        return self._remove(f"/auth/v1/admin/users/{person}")
+
+    def _remove(self, path: str) -> bool:
+        """Once more if the service has a moment of trouble, such as after its database was started again. What is not there is removed."""
+        for wait in (1, 3, 0):
+            status = self.as_owner("DELETE", path).status_code
+            if status < 500 or not wait:
+                break
+            time.sleep(wait)
+        return status < 300 or status == 404
 
     def sign_in(self, email: str, password: str) -> str:
         """With the password, or with a link as in an e-mail where the app has no passwords or asks for a captcha first."""
@@ -266,7 +275,7 @@ class Project:
         return client
 
     def remove_assistant(self, client: str) -> bool:
-        return self.as_owner("DELETE", f"/auth/v1/admin/oauth/clients/{client}").status_code < 300
+        return self._remove(f"/auth/v1/admin/oauth/clients/{client}")
 
     def connect_assistant(self, person: Caller, client: str) -> str:
         """The whole way that Claude or any other assistant goes: ask, let the person agree, exchange the code for a token."""

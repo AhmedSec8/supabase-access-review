@@ -40,6 +40,7 @@ from .guess import (
     team_by_hand,
     team_of,
     value_for,
+    whose,
     with_parents,
 )
 from .policy import SELF, PlainLoader, Policy, PolicyError, Sessions, Setup, Table, Words, has_place, read
@@ -117,7 +118,7 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
             row = {team.person.name: "{" + last + "}"} | ({} if team.person.by_itself else {team.company.name: "{company}"})
             joining = {team.company.name: "{company}", team.person.name: "{person}"} | ({team.role.name: highest(team.role)} if team.role else {})
             values = {one.name: value_for(one, team) for one in columns if one.needed} | joining
-            tables[table] = Table(company=team.company.name, belongs_to=last if team.person.by_itself else None, row=row, add_with=values)
+            tables[table] = Table(company=team.company.name, belongs_to=last, row=row, add_with=values)
             continue
         if (alone and table == alone.table) or (team and team.given and team.given.table == table):
             by = alone or team.given  # type: ignore[union-attr]
@@ -126,7 +127,7 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
             tables[table] = Table(belongs_to=label_of(by.role.choices[-1]), row={by.person.name: "{person}"}, add_with=most)
             continue
         company = next((one.name for one in columns if team and one.points_to == team.companies), None)
-        person = next((one.name for one in columns if one.points_to == ACCOUNTS), None)
+        person = whose(columns)
         marked = next((one.name for one in columns if one.is_text and not one.choices and not one.points_to and one.fits and has_place(one.fits[0])), None)
         example = {one.name: value_for(one, team) for one in columns if one.needed or one.name in (company, person, marked)}
         if not any(map(has_place, example.values())):  # without any text a number has to do
@@ -144,7 +145,7 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
             continue
         hangs_on = any(one.points_to in tables and tables[str(one.points_to)].belongs_to for one in columns if one.name in example)  # such as a line of an order
         example = accepted(db, table, columns, example, team, tables)
-        person = person or next((one.name for one in columns if one.points_to == ACCOUNTS and one.name in example), None)
+        person = person or whose(columns, example)
         tables[table] = Table(company=company, belongs_to=last if person or hangs_on else None, example=example)
         if any(one.name == person and one.by_itself for one in columns):  # such as a profile, which the app often makes by itself
             others[table] = tables[table]
@@ -332,8 +333,10 @@ def measured(stage: Stage, name: str, table: Table) -> Table:
     values = json.loads(next(iter(tries.row_of(name).values())))
     limited = [one for one in fields(stage.project.db, name) if one.name in wanted and len(one.choices) > 1]
     other = {one.name: next(choice for choice in one.choices if choice != values[one.name]) for one in limited}
-    table = table.model_copy(update={"change_to": other})
-    return table.model_copy(update={"read": who("read"), "add": who("add") if table.example or table.add_with else [], "change": change, "remove": who("remove")})
+    may = {"read": who("read"), "add": who("add") if table.example or table.add_with else [], "change": change, "remove": who("remove")}
+    if SELF not in str(may) and "{person}" not in str([table.example, table.row]):  # whose row it is makes no difference then
+        table = table.model_copy(update={"belongs_to": None})
+    return table.model_copy(update={"change_to": other, **may})
 
 
 HEAD = """\
