@@ -16,6 +16,7 @@ from supabase_access_review.draft import beginning, draft
 from supabase_access_review.policy import read
 from supabase_access_review.project import Caller, Project, local_keys
 from supabase_access_review.review import Review
+from supabase_access_review.stage import Stage
 
 pytestmark = pytest.mark.habits
 HABITS = Path(__file__).parent / "habits"
@@ -166,6 +167,24 @@ def test_the_app_does_not_accept_a_new_account(project: Project, app: str) -> No
     policy = read(draft(project, app, beginning(start, "start.yaml")))
     assert policy.setup.account == {"company": "{mark} Ltd"}
     assert policy.tables["public.orders"].read == ["self"]
+
+
+@pytest.mark.parametrize("app", ["lovable", "circle", "flag"], indirect=True)
+def test_what_a_killed_review_has_left_is_found_without_keys(project: Project, app: str) -> None:
+    """In an app that does not tell the database that a column names an account, removing the account removes nothing else."""
+    policy = read(draft(project, app))
+    killed = Project(project.keys)
+    stage = Stage(killed, policy, may_touch_rules=True)
+    stage.prepare()
+    assert stage.keeper is not None
+    stage.keeper.close()  # as the end of the program would have done
+    killed.close()
+    counted = "select (select count(*) from auth.users) + " + " + ".join(f'(select count(*) from public."{table.split(".", 1)[1]}")' for table in policy.tables)
+    known = 2 if app == "flag" else 0  # its countries
+    assert (project.db.execute(counted.encode()).fetchone() or [0])[0] > known + 10
+    result = Review(project, policy, "0" * 64, strength=False).run()
+    assert (result.findings, result.unclear, result.left_behind) == ([], [], [])
+    assert project.db.execute(counted.encode()).fetchone() == (known,)
 
 
 @pytest.mark.parametrize("app", ["claims"], indirect=True)

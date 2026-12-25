@@ -474,7 +474,7 @@ class Stage:
             texts = [column.name for column in self.rows.shapes[table].columns if column.type.startswith(("text", "character"))]
             rules = self.policy.tables.get(table)
             kinds = {column.name: column.type for column in self.rows.shapes[table].columns}
-            tests: list[sql.Composable] = [among(column, marks, "text") for column in texts]
+            tests: list[sql.Composable] = [among(column, marks, kinds[column]) for column in texts]
             tests += [among(column, [person for person, _ in earlier], kinds[column]) for column in self.rows.shapes[table].people if USER_LIKE.search(column)]
             return [*tests, among(rules.company, companies, kinds[rules.company])] if rules and rules.company and companies else tests
 
