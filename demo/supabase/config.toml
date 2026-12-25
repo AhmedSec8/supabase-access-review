@@ -1,0 +1,28 @@
+# The invoice desk on a local Supabase. Everything that is not here has the default of the Supabase CLI.
+project_id = "invoice-desk"
+
+[api]
+schemas = ["public"]
+max_rows = 200
+
+[auth]
+# The page. Whoever connects an assistant is sent there to agree to it.
+site_url = "http://127.0.0.1:3000"
+additional_redirect_urls = ["http://127.0.0.1:3000"]
+jwt_expiry = 3600
+
+[auth.email]
+enable_confirmations = false
+
+[auth.oauth_server]
+# Lets an assistant sign in for a person, with a token of its own that names the assistant.
+enabled = true
+authorization_url_path = "/connect"
+allow_dynamic_registration = true
+
+[functions.assistant]
+# The function checks the token itself. It has to answer the question "where do I sign in?" without one.
+verify_jwt = false
+
+[db]
+major_version = 17

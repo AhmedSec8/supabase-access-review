@@ -1,0 +1,69 @@
+# Who may do what in Bookings, an app in which there are no companies: every customer has rows of their own.
+# Made with "supabase-access-review draft" and then corrected by hand: titles, the function, the pictures and what is left out.
+format: 1
+title: {en: Bookings, ar: الحجوزات}
+
+roles:
+  admin: {en: Admin, ar: مدير التطبيق}
+  customer: {en: Customer, ar: عميل}
+
+# Every new account becomes a customer by itself. So joining only matters for admins.
+setup:
+  join: insert into public.user_roles (user_id, role) values ({person}, {role}::public.app_role) on conflict do nothing
+  leave: delete from public.user_roles where user_id = {person} and role = {role}::public.app_role
+
+tables:
+  public.services:
+    title: {en: Services, ar: الخدمات}
+    example: {name: "{mark}", price_cents: 1}
+    read: [anyone]
+    add: [admin]
+    change: [admin]
+    remove: [admin]
+
+  # "self" is the person whose row the example is, here a customer. Another customer must not get to it.
+  public.bookings:
+    title: {en: Bookings, ar: الحجوزات}
+    belongs_to: customer
+    example: {user_id: "{person}", service_id: "{public.services}", note: "{mark}"}
+    read: [admin, self]
+    add: [admin, self]
+    change: {note: [admin, self]}
+
+  public.profiles:
+    title: {en: Profiles, ar: الملفات الشخصية}
+    belongs_to: customer
+    row: {id: "{person}"}
+    add_with: {id: "{person}"}
+    read: [admin, self]
+    change: {full_name: [self], phone: [self]}
+
+  # Nobody may make themselves an admin.
+  public.user_roles:
+    title: {en: Who is an admin, ar: من هو مدير التطبيق}
+    belongs_to: customer
+    row: {user_id: "{person}"}
+    read: [admin, self]
+    add: [admin]
+    add_with: {user_id: "{person}", role: admin}
+    remove: [admin]
+
+functions:
+  public.set_booking_status:
+    title: {en: Confirm or cancel a booking, ar: تأكيد الحجز أو إلغاؤه}
+    with: {booking: "{public.bookings}", new_status: confirmed}
+    call: [admin]
+
+files:
+  # The bucket is public, so whoever knows the address of a picture sees it.
+  avatars:
+    title: {en: Profile pictures, ar: صور الملفات الشخصية}
+    belongs_to: customer
+    path: "{person}/{mark}.txt"
+    read: [anyone]
+    add: [self]
+    change: [self]
+    remove: [self]
+
+leave_out:
+  public.has_role: {en: Only says whether an account has a role, ar: تخبر فقط إن كان للحساب دور معيّن أم لا}

@@ -1,0 +1,197 @@
+language: English
+direction: ltr
+date: "{day} {month} {year}"
+months: [January, February, March, April, May, June, July, August, September, October, November, December]
+comma: ", "
+and_others: "{some} and others"
+
+title: Who can reach what?
+about: "{name}, {date}"
+
+severity: {critical: Critical, high: High, medium: Medium, low: Low}
+verdict:
+  hold: {label: Do not launch yet, text: "Something is open that should be closed, or something permitted does not work. What to repair comes first in this report."}
+  unclear: {label: Not finished, text: "Nothing was found that should be closed. But not everything was judged, so this is not a yes. What is missing is listed below."}
+  ready: {label: Nothing in the way, text: "Within what was checked, everybody reaches what the table permits and nothing else."}
+numbers: "{checks} checks: {things} things, each tried by {callers} kinds of people and assistants, {ways}."
+ways: {both: over the internet address of the project and directly in its database, database: directly in the database}
+strength_short: "The review noticed {noticed} of {all} protections when they were taken away for a test."
+
+since:
+  heading: Since the last review
+  intro: "Compared with the review of {date}."
+  fixed: Repaired
+  still: Still open
+  new: New
+  untried: Not known, because it was not tried or not decided this time
+  same: Nothing was open then, and nothing is now.
+  weaker: "The last review tried {before} things and this one {now}. So something may be gone from the list because it was not tried."
+
+findings:
+  before: To repair before launch
+  later: Can wait
+  who: Who gets in
+  who_not: Who is kept out
+  why: Why
+  todo: What to do
+  hand_over: "Give this to your developer, or paste it into the tool you build with:"
+  sql: "This can be run as it is in the SQL editor of Supabase:"
+  evidence: Evidence
+  gives_rights: This table says who has which role. So whoever can write into it can give rights to themselves.
+  database_only: The project’s own address does not let this through today. But the database under it would, so a small change in the app is enough to open it.
+
+finding:
+  too_much: "{thing}: open to {who}"
+  too_little: "{thing}: something permitted does not work"
+  unlisted: "{thing}: open to {who}, although nobody has decided that"
+  secret: A secret key is in the public part of the app
+
+who:
+  stranger: anybody without signing in
+  newcomer: anybody who opens an account
+  other: people of another company
+  other_assistant: an assistant of somebody from another company
+  former: somebody who has left the company
+  both: somebody who works for two companies
+  colleague: a colleague with the same role
+  role: "{roles} of the same company"
+  assistant: "an assistant that works for {roles}"
+  signed_out: a session that was signed out
+  disconnected: an assistant after it was disconnected
+who_alone:
+  role: "{roles}"
+  colleague: "somebody else with the role {roles}"
+  former: somebody who has lost the role
+action: {read: see, anything: anything, add: add, change: change, change_columns: "change ({columns})", move: move to another company, remove: remove, call: use}
+
+cause:
+  policy: "Let in by the rule {policies}. When it was switched off for a test, the same attempt was refused."
+  no_rls: Row level security is switched off for this table. So everybody with the public key of the app gets in, whatever rules are written for it.
+  function: This function does its work without checking enough who is asking.
+  tool: This tool of the assistant does its work without checking enough who is asking.
+  api_only: The database refuses this, and the project’s API lets it through all the same. Something in between works with more rights than the person has.
+  candidates: "One or more of these rules let them in: {policies}. Which one was not tested, because that would have locked the table for a moment."
+  public_bucket: These files are in a public bucket. Whoever has the address of a file gets it, whatever rules are written.
+  view: "It is a view, and it works with the rights of its owner. So the rules of the tables under it are not asked."
+  view_as_asker: "It is a view that works with the rights of whoever asks. So a rule of one of the tables under it is too wide."
+  materialized_view: "It is a materialized view. No rules can be written for it, so whoever may read it sees all of it."
+  unknown: "Several rules let them in, and none of them alone. They are: {policies}."
+  too_little: The table of permissions says that this is permitted, and the project refuses it. One of the two is wrong.
+  unlisted: "It can be read by {who}, and the table of permissions does not mention it."
+  unlisted_no_rls: "Row level security is switched off for this table, and the table of permissions does not mention it. As soon as something is in it, this is open to {who}."
+
+todo:
+  policy: >-
+    In Supabase, the row level security policy {policies} on {place} is too wide. {allowed}
+    Keep all other policies as they are, and do not solve this by using the secret key in the app.
+  no_rls: >-
+    Row level security is off for {place}. Switch it on, and make sure there is a policy for everything that people are meant to do.
+    {allowed} After switching it on, only what a policy permits still works.
+  function: "The database function {place} does its work for people who may not use it. {allowed} Let it refuse everybody else before it does anything."
+  tool: "The tool {place} of the assistant does its work for people who may not use it. {allowed} Let it work with the token of the person, and never with the secret key."
+  api_only: "{place} can be reached over the API with more rights than the person has. Find what is in between, such as a view or a function that runs as its owner. {allowed}"
+  candidates: "Among the policies on {place}, at least one is too wide: {policies}. {allowed}"
+  public_bucket: "The storage bucket {place} is public. Make it private, and let the app ask for signed addresses to show a file. {allowed}"
+  view: "The view {place} works with the rights of its owner. Set security_invoker = on, so that the policies of its tables are asked. {allowed}"
+  view_as_asker: "The view {place} shows more than it should, because a policy of one of its tables is too wide. {allowed}"
+  materialized_view: "{place} is a materialized view and cannot have policies. Take the access away from it, and offer the data through a function that checks who is asking. {allowed}"
+  unknown: "Several policies on {place} are too wide together: {policies}. {allowed}"
+  too_little: "The table of permissions says: {allowed} The project refuses it. Permit it, or correct the table."
+  unlisted_no_rls: "Row level security is off for {place}. Switch it on, write a policy for everything that people are meant to do, and add the table to the table of permissions."
+  unlisted: "Decide who may see {place}. If nobody outside should, take the access away. If it is a view, let it work with the rights of whoever asks."
+allowed:
+  line: "Only these may {action}: {who}."
+  nobody: "Nobody may {action}."
+  company: 'That is about the company in the column "{column}".'
+  assistants: "Assistants may: {actions}."
+  no_assistants: Assistants may do nothing here.
+  self: whoever the row belongs to
+  signed_in: everybody with an account
+  anyone: everybody
+
+table:
+  heading: The table of permissions, and what happened
+  intro: Yes and no are what the owner of the app has decided. Red means that the project did something else.
+  what: What
+  others: Everybody else
+  assistant: Assistant
+  yes: "Yes"
+  no: "No"
+  own: Own only
+  account: With an account
+  other_columns: change anything else
+  others_are: "“Everybody else” are {who}. Each of them was tried."
+  assistant_is: "An assistant is Claude, ChatGPT or any other program that a person has connected and that then works with a token of its own. “Yes” means: for a person who may do it, and for no other."
+
+assistant:
+  heading: What an assistant can do
+  bounded: "An assistant was connected for each role, the way real people do it. In {count} checks it never got further than the person it works for."
+  unbounded: An assistant got further than it should. What to repair is at the top.
+  tools: "It was also asked to use the app’s own tools for assistants:"
+
+sessions:
+  heading: Old sessions
+  signed_out: After signing out
+  disconnected: After disconnecting an assistant
+  closed: "The old token opens nothing any more. ({tried} things tried)"
+  open: "The old token still opens {count} of {tried} things. It works until it expires, {minutes} minutes after it was given out. This is how Supabase works by itself."
+  open_wrong: "The old token still opens {count} of {tried} things, for up to {minutes} minutes, and the table says that it should not."
+  nothing: There was nothing to try.
+
+strength:
+  heading: Would this review notice a mistake?
+  intro: "To find out, every protection was taken away once, in a test that leaves nothing behind. Then the checks ran again."
+  result: "It noticed {noticed} of {all}."
+  missed: "These made no difference. Either something else holds as well, such as another rule or a grant that is not there, or the table of permissions has a gap here:"
+  halves: "Rules of which one half made no difference on its own, because the other one holds as well ({count})"
+  not_measured: "This was not measured this time. So nobody can say how much the review would miss."
+  on: row level security is switched on
+  rule: "the rule “{name}”"
+
+open:
+  heading: Not judged
+  intro: The project offers these as well, and the table of permissions does not say who may use them. The review does not guess. Add them there, or leave them out with a reason.
+  left_out: Left out on purpose
+  who: {stranger: Everybody may ask, newcomer: Whoever has an account may ask, nobody: Nobody may ask directly}
+  kind: {table: Table, view: View, function: Function, bucket: Files}
+  seen: "Today it can be read by {who}."
+
+site:
+  heading: Secret keys in the public part of the app
+  clean: "{files} files were searched. None of them contains a secret key of Supabase."
+  left_out: "Too large to be searched: {files}"
+  found: "A secret key is in {file}. Whoever finds it can read and change everything. Replace the key in Supabase first, then remove it from the app."
+
+checked:
+  heading: What was checked, and what was not
+  area: Area
+  passed: Passed
+  failed: Failed
+  unclear: Undecided
+  kind: {table: Data, function: Functions of the database, file: Files, tool: Tools for assistants}
+  unclear_heading: "Not decided:"
+  why:
+    blocked: Something other than a permission was in the way.
+    never_works: It did not work for anybody, not even with full rights. So a refusal proves nothing.
+    not_given: It was not tried, because the file does not say what somebody would send (add_with).
+    same_value: The row can be touched. Whether this value can be changed was not tried, because the review knows no other value.
+  not_covered: "Not part of this review:"
+  limits:
+    - Mistakes that have nothing to do with permissions, such as foreign code in the page or in a search field.
+    - Server functions of the app, unless they are named in the table, and live updates (Realtime).
+    - Payments, passwords, e-mails and the limits against misuse.
+    - What an assistant says. It was checked what it can do, not whether it understands people.
+  left_behind: "The review could not remove these after itself:"
+
+facts:
+  heading: About this review
+  project: Project
+  time: Time
+  database: Database
+  tool: Tool
+  rules: Table of permissions
+  rules_value: "SHA-256 {sha}"
+  data: Data
+  data_value: Two companies and some people that the review had added for itself. It removed them afterwards. Data that was there before was not touched.
+  data_single: Some people that the review had added for itself. It removed them afterwards. Data that was there before was not touched.
+  allowed: Permitted by

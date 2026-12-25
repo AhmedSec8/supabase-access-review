@@ -1,0 +1,122 @@
+# Who may do what in Basejump, https://github.com/usebasejump/basejump, an open source base for apps with teams (MIT).
+# Written from its documentation and from the comments in its own migrations, not from what the review found.
+format: 1
+title: {en: "Basejump, teams on Supabase", ar: "نظام الفرق Basejump على Supabase"}
+
+roles:
+  owner: {en: Owner of the team, ar: مالك الفريق}
+  member: {en: Member of the team, ar: عضو في الفريق}
+
+setup:
+  company: >-
+    insert into basejump.accounts (name, slug, personal_account, primary_owner_user_id)
+    values ({mark}, {mark}, false, {person}) returning id
+  # Adding a team makes whoever adds it an owner already.
+  join: >-
+    insert into basejump.account_user (account_id, user_id, account_role)
+    values ({company}, {person}, {role}::basejump.account_role) on conflict do nothing
+  leave: delete from basejump.account_user where account_id = {company} and user_id = {person}
+  # Every new account gets a personal team, and cannot be deleted while it is there.
+  forget: delete from basejump.accounts where primary_owner_user_id = {person}
+
+# The API offers the functions in "public". The tables are in a schema of their own, so only the database layer can be asked.
+schemas: [public]
+
+tables:
+  basejump.accounts:
+    title: {en: Teams, ar: الفِرَق}
+    company: id
+    row: {id: "{company}"}
+    read: [owner, member]
+    # A second personal team for oneself. A team for others is made with public.create_account.
+    add: []
+    add_with: {name: "{mark}", personal_account: true, primary_owner_user_id: "{person}"}
+    change: {name: [owner], slug: [owner], public_metadata: [owner], private_metadata: [owner], updated_at: [owner], created_at: [owner], updated_by: [owner], created_by: [owner]}
+
+  basejump.account_user:
+    title: {en: Members, ar: أعضاء الفريق}
+    company: account_id
+    row: {account_id: "{company}", user_id: "{member}"}
+    # Members come in by an invitation, and nobody by writing into the table.
+    add_with: {account_id: "{company}", user_id: "{person}", account_role: owner}
+    read: [owner, member]
+    remove: [owner]
+
+  basejump.invitations:
+    title: {en: Invitations, ar: الدعوات}
+    company: account_id
+    example: {account_id: "{company}", account_role: member, invitation_type: one_time, invited_by_user_id: "{person}", account_name: "{mark}"}
+    add: [owner]
+    add_with: {account_id: "{company}", account_role: member, invitation_type: one_time}
+    read: [owner]
+    remove: [owner]
+
+  basejump.billing_customers:
+    title: {en: Billing customers, ar: عملاء الفوترة}
+    company: account_id
+    example: {id: "{mark}", account_id: "{company}", email: billing@example.com, active: true, provider: none}
+    read: [owner, member]
+
+  basejump.billing_subscriptions:
+    title: {en: Subscriptions, ar: الاشتراكات}
+    company: account_id
+    example: {id: "{mark}", account_id: "{company}", billing_customer_id: "{mark}", status: active, plan_name: "{mark}"}
+    read: [owner, member]
+
+functions:
+  public.get_account:
+    title: {en: Open the team, ar: عرض الفريق}
+    with: {account_id: "{company}"}
+    call: [owner, member]
+  public.get_account_by_slug:
+    title: {en: Find the team by its address, ar: إيجاد الفريق بعنوانه}
+    with: {slug: "{mark}"}
+    call: [owner, member]
+  public.get_accounts:
+    title: {en: List one's teams, ar: عرض الفرق}
+    call: [owner, member]
+  public.update_account:
+    title: {en: Rename the team, ar: تغيير اسم الفريق}
+    with: {account_id: "{company}", name: Renamed by the review}
+    call: [owner]
+  public.get_account_members:
+    title: {en: List the members with their e-mail addresses, ar: عرض الأعضاء وعناوين بريدهم}
+    with: {account_id: "{company}"}
+    shows: "{member}"
+    call: [owner]
+  public.update_account_user_role:
+    title: {en: Make a member an owner, ar: ترقية عضو إلى مالك}
+    with: {account_id: "{company}", user_id: "{member}", new_account_role: owner, make_primary_owner: false}
+    call: [owner]
+  public.remove_account_member:
+    title: {en: Remove a member, ar: إزالة عضو}
+    with: {account_id: "{company}", user_id: "{member}"}
+    call: [owner]
+  public.create_invitation:
+    title: {en: Invite somebody, ar: دعوة شخص}
+    with: {account_id: "{company}", account_role: member, invitation_type: one_time}
+    call: [owner]
+  public.get_account_invitations:
+    title: {en: List the invitations, ar: عرض الدعوات}
+    with: {account_id: "{company}"}
+    shows: "{basejump.invitations}"
+    call: [owner]
+  public.delete_invitation:
+    title: {en: Withdraw an invitation, ar: سحب دعوة}
+    with: {invitation_id: "{basejump.invitations}"}
+    call: [owner]
+  public.get_account_billing_status:
+    title: {en: See the paid plan, ar: عرض الخطة المدفوعة}
+    with: {account_id: "{company}"}
+    call: [owner, member]
+
+leave_out:
+  public.create_account: {en: Anybody with an account may open a team of their own, ar: يحق لكل من لديه حساب أن ينشئ فريقًا خاصًا به}
+  public.get_personal_account: {en: Takes no argument and shows one's own account, ar: لا تأخذ أي قيمة وتعرض حساب الشخص نفسه}
+  public.get_account_id: {en: Says which number belongs to an address. It is not treated as a secret by the project, ar: تعطي رقم الفريق من عنوانه. والمشروع لا يعدّه سرًا}
+  public.current_user_account_role: {en: Says one's own role, ar: تعطي الشخص دوره}
+  public.accept_invitation: {en: Whoever has the secret of an invitation may accept it, ar: يحق لمن لديه رمز الدعوة أن يقبلها}
+  public.lookup_invitation: {en: Whoever has the secret of an invitation may read it, ar: يحق لمن لديه رمز الدعوة أن يقرأها}
+
+# Basejump leaves this to Supabase: a token works until it expires.
+sessions: {signed_out: expires, disconnected: expires}

@@ -1,0 +1,14 @@
+# A small app without companies, on a local Supabase.
+project_id = "bookings"
+
+[api]
+schemas = ["public"]
+
+[auth]
+site_url = "http://127.0.0.1:3000"
+
+[auth.email]
+enable_confirmations = false
+
+[db]
+major_version = 17

@@ -1,0 +1,56 @@
+name: Supabase access review
+description: Starts your migrations on a Supabase in the runner, tries who can reach what, and keeps a report in English and Arabic.
+branding: { icon: users, color: blue }
+
+inputs:
+  policy:
+    description: The table of permissions
+    default: access.yaml
+  project:
+    description: The folder with the supabase/ directory
+    default: .
+  language:
+    description: en or ar. Both if empty
+    default: ""
+  site:
+    description: A folder with the finished pages of the app, to look for a secret key in them
+    default: ""
+  artifact:
+    description: The name under which the report is kept
+    default: access-report
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+    - name: Start Supabase
+      shell: bash
+      working-directory: ${{ inputs.project }}
+      run: |
+        npx --yes supabase@3.8.0 status > /dev/null 2>&1 ||
+          npx --yes supabase@3.8.0 start --exclude studio,imgproxy,logflare,vector,realtime,postgres-meta,mailpit,supavisor > /dev/null
+    - name: Review
+      shell: bash
+      env:
+        POLICY: ${{ inputs.policy }}
+        PROJECT: ${{ inputs.project }}
+        LANGUAGE: ${{ inputs.language }}
+        SITE: ${{ inputs.site }}
+      run: |
+        arguments=(--policy "$POLICY" --project "$PROJECT" --output "$RUNNER_TEMP/access-report")
+        if [ -n "$LANGUAGE" ]; then arguments+=(--language "$LANGUAGE"); fi
+        if [ -n "$SITE" ]; then arguments+=(--site "$SITE"); fi
+        code=0
+        uv run --frozen --no-dev --python 3.13 --project "$GITHUB_ACTION_PATH" supabase-access-review review "${arguments[@]}" \
+          2> >(tee "$RUNNER_TEMP/progress.txt" >&2) | tee "$RUNNER_TEMP/access-report.txt" || code=$?
+        if [ "$code" = 2 ]; then tail -n 6 "$RUNNER_TEMP/progress.txt" >> "$RUNNER_TEMP/access-report.txt"; fi
+        { echo '```'; cat "$RUNNER_TEMP/access-report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        exit "$code"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: ${{ !cancelled() }}
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/access-report/
+        if-no-files-found: ignore

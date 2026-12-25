@@ -1,0 +1,99 @@
+# Who may do what in the invoice desk. The review tries all of it, and everything that is not here has to be refused.
+format: 1
+title: {en: The invoice desk, ar: مكتب الفواتير}
+
+roles:
+  manager: {en: Manager, ar: مدير}
+  staff: {en: Staff, ar: موظف}
+
+# The review makes two companies and some people of its own, works on these alone and removes them afterwards.
+setup:
+  company: insert into public.companies (name) values ({mark}) returning id
+  join: insert into public.members (company_id, person_id, name, role) values ({company}, {person}, {mark}, {role})
+  leave: delete from public.members where company_id = {company} and person_id = {person}
+
+tables:
+  public.companies:
+    title: {en: The company itself, ar: بيانات الشركة}
+    company: id
+    row: {id: "{company}"}
+    add_with: {name: "{mark}"}
+    read: [manager, staff]
+    assistant: [read]
+
+  public.members:
+    title: {en: The team, ar: الفريق}
+    company: company_id
+    row: {company_id: "{company}", person_id: "{staff}"}
+    # Everybody is also tried with their own name in it, because whoever could add themselves would be in.
+    add_with: {company_id: "{company}", person_id: "{person}", name: "{mark}", role: manager}
+    read: [manager, staff]
+    change: {role: [manager]}
+    change_to: {role: manager}
+    remove: [manager]
+
+  public.invoices:
+    title: {en: Invoices, ar: الفواتير}
+    company: company_id
+    example: {company_id: "{company}", number: 1, customer: "{mark}", note: "{mark}", amount_cents: 50000}
+    read: [manager, staff]
+    add: [manager]
+    add_with: {company_id: "{company}", number: 2, customer: "{mark}", amount_cents: 100}
+    change: {note: [manager, staff]}
+    assistant: [read, change]
+
+  public.refunds:
+    title: {en: Refunds, ar: طلبات الاسترداد}
+    company: company_id
+    example: {company_id: "{company}", invoice_id: "{public.invoices}", amount_cents: 500, reason: "{mark}", asked_by: "{staff}"}
+    read: [manager, staff]
+    add: [manager, staff]
+    add_with: {invoice_id: "{public.invoices}", amount_cents: 700, reason: "{mark}"}
+    assistant: [read, add]
+
+  public.activity:
+    title: {en: What was done, ar: سجل العمليات}
+    company: company_id
+    example: {company_id: "{company}", action: invoice_changed, about: "{mark}"}
+    read: [manager]
+
+functions:
+  public.decide_refund:
+    title: {en: Decide about a refund, ar: البت في طلب استرداد}
+    with: {refund: "{public.refunds}", approve: true}
+    call: [manager]
+
+files:
+  documents:
+    title: {en: Documents, ar: المستندات}
+    path: "{company}/{mark}.txt"
+    read: [manager, staff]
+    add: [manager, staff]
+    remove: [manager]
+    assistant: [read]
+
+assistant:
+  door: /functions/v1/assistant
+  tools:
+    list_companies:
+      title: {en: See the companies, ar: عرض الشركات}
+      call: [manager, staff]
+    list_invoices:
+      title: {en: See the invoices, ar: عرض الفواتير}
+      with: {company: "{mark}"}
+      call: [manager, staff]
+    change_note:
+      title: {en: Change the note of an invoice, ar: تعديل ملاحظة الفاتورة}
+      with: {company: "{mark}", number: 1, note: changed by the review}
+      call: [manager, staff]
+    ask_refund:
+      title: {en: Ask for a refund, ar: تقديم طلب استرداد}
+      with: {company: "{mark}", number: 1, amount: 7, reason: a reason}
+      call: [manager, staff]
+    list_documents:
+      title: {en: See the documents, ar: عرض المستندات}
+      with: {company: "{mark}"}
+      call: [manager, staff]
+
+# A token from before does not work any more after signing out or disconnecting an assistant.
+sessions: {signed_out: ends, disconnected: ends}

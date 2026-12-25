@@ -1,0 +1,222 @@
+{# One file. The language is chosen with two radio buttons and CSS; the script only opens the reader's own language first. #}
+{% set first = speakers[0] %}
+<!DOCTYPE html>
+<html lang="{{ first.language }}" dir="{{ first.direction }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{{ script_hash }}'; style-src 'unsafe-inline'; img-src data:; font-src data:">
+<meta name="referrer" content="no-referrer">
+<title>{{ first('title') }}</title>
+<style>{{ fonts }}{{ style }}</style>
+</head>
+<body>
+{% if speakers|length > 1 %}
+{% for t in speakers %}
+<input class="switch" type="radio" name="language" id="show-{{ t.language }}"{% if loop.first %} checked{% endif %} aria-label="{{ t('language') }}">
+{% endfor %}
+<div class="languages">
+{% for t in speakers %}
+<label for="show-{{ t.language }}" lang="{{ t.language }}" dir="{{ t.direction }}">{{ t('language') }}</label>
+{% endfor %}
+</div>
+{% endif %}
+{% macro finding_block(t, finding) %}
+<section class="finding">
+<div class="named"><h3>{{ t.headline(finding) }}</h3><span class="verdict severity-{{ finding.severity.value }}">{{ t('severity.' ~ finding.severity.value) }}</span></div>
+{% if finding.acts %}
+<h4>{{ t('findings.who_not' if finding.direction == 'too_little' else 'findings.who') }}</h4>
+<ul>
+{% for who, actions in t.people(finding) %}
+<li>{{ who }}: {{ actions }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+<h4>{{ t('findings.why') }}</h4>
+<p>{{ t.cause(finding) }}{% if finding.gives_rights %} {{ t('findings.gives_rights') }}{% endif %}</p>
+{% if finding.layers == ['database'] and finding.direction == 'too_much' and finding.severity.value == 'low' %}<p>{{ t('findings.database_only') }}</p>{% endif %}
+<h4>{{ t('findings.todo') }}</h4>
+<p>{{ t('findings.hand_over') }}</p>
+<div class="give">{{ t.todo(finding) }}</div>
+{% if t.sql(finding) %}
+<p>{{ t('findings.sql') }}</p>
+<pre dir="ltr">{{ t.sql(finding) }}</pre>
+{% endif %}
+{% if finding.evidence %}
+<details><summary>{{ t('findings.evidence') }}</summary>
+<pre dir="ltr">{{ finding.evidence|join('\n') }}</pre>
+</details>
+{% endif %}
+</section>
+{% endmacro %}
+{% for t in speakers %}
+<main lang="{{ t.language }}" dir="{{ t.direction }}" data-title="{{ t('title') }}">
+<p class="dim">{{ t('about', name=t.words(policy.title), date=t.date(result.started_at)) }}</p>
+<h1>{{ t('title') }}</h1>
+
+<section class="outcome">
+<strong>{{ t('verdict.' ~ result.verdict ~ '.label') }}</strong>
+<p class="lead">{{ t('verdict.' ~ result.verdict ~ '.text') }}</p>
+</section>
+<ul class="plain dim">
+<li>{{ t('numbers', checks=result.cells|length, things=things, callers=callers, ways=t('ways.' ~ ways)) }}</li>
+{% if result.rules %}<li>{{ t('strength_short', noticed=noticed, all=result.rules|length) }}</li>{% endif %}
+</ul>
+
+{% if since %}
+<h2>{{ t('since.heading') }}</h2>
+<p>{{ t('since.intro', date=t.date(since.date)) }}</p>
+{% if since.fixed or since.still or since.new or since.untried %}
+<dl class="facts">
+{% for name in ('fixed', 'still', 'new', 'untried') if since[name] %}
+<div><dt>{{ t('since.' ~ name) }} ({{ since[name]|length }})</dt><dd>{% for one in since[name] %}<p>{{ t.headline(one) }}</p>{% endfor %}</dd></div>
+{% endfor %}
+</dl>
+{% else %}
+<p>{{ t('since.same') }}</p>
+{% endif %}
+{% if since.before > things %}<p>{{ t('since.weaker', before=since.before, now=things) }}</p>{% endif %}
+{% endif %}
+
+{% set urgent = result.findings|selectattr('before_launch')|list %}
+{% set later = result.findings|rejectattr('before_launch')|list %}
+{% if urgent %}
+<h2>{{ t('findings.before') }}</h2>
+{% for finding in urgent %}{{ finding_block(t, finding) }}{% endfor %}
+{% endif %}
+{% if later %}
+<h2>{{ t('findings.later') }}</h2>
+{% for finding in later %}{{ finding_block(t, finding) }}{% endfor %}
+{% endif %}
+
+<h2>{{ t('table.heading') }}</h2>
+<p>{{ t('table.intro') }}</p>
+<table class="matrix">
+<thead><tr><th>{{ t('table.what') }}</th>{% for role in policy.roles.values() %}<th>{{ t.words(role) }}</th>{% endfor %}<th>{{ t('table.others') }}</th>{% if has_assistant %}<th>{{ t('table.assistant') }}</th>{% endif %}</tr></thead>
+<tbody>
+{% for thing, rows in table %}
+<tr class="thing"><th colspan="{{ columns }}" scope="rowgroup">{{ t.thing(thing) }}</th></tr>
+{% for action, row in rows %}
+<tr><th scope="row">{{ t.action(action) }}</th>
+{% for said, state in row %}
+<td class="{{ state }}">{% if said %}<span>{{ t('table.' ~ said) }}</span>{% endif %}</td>
+{% endfor %}
+</tr>
+{% endfor %}
+{% endfor %}
+</tbody>
+</table>
+<p class="dim">{{ t('table.others_are', who=t.kinds(others)) }}</p>
+{% if has_assistant %}<p class="dim">{{ t('table.assistant_is') }}</p>{% endif %}
+
+{% if has_assistant %}
+<h2>{{ t('assistant.heading') }}</h2>
+<p>{{ t('assistant.bounded', count=assistant_checks) if not assistant_open else t('assistant.unbounded') }}</p>
+{% if tools %}
+<p>{{ t('assistant.tools') }}</p>
+<table class="matrix">
+<thead><tr><th>{{ t('table.what') }}</th>{% for role in policy.roles.values() %}<th>{{ t.words(role) }}</th>{% endfor %}<th>{{ t('table.others') }}</th></tr></thead>
+<tbody>
+{% for tool, row in tools %}
+<tr><th scope="row">{{ t.thing(('tool', tool)) }}</th>{% for said, state in row %}<td class="{{ state }}">{% if said %}<span>{{ t('table.' ~ said) }}</span>{% endif %}</td>{% endfor %}</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% endif %}
+
+{% if result.sessions %}
+<h2>{{ t('sessions.heading') }}</h2>
+<dl class="facts">
+{% for one in result.sessions %}
+<div><dt>{{ t('sessions.' ~ one.what) }}</dt><dd>
+{%- if not one.tried %}{{ t('sessions.nothing') }}
+{%- elif not one.still_open %}{{ t('sessions.closed', tried=one.tried) }}
+{%- else %}{{ t('sessions.open' if one.expected == 'expires' else 'sessions.open_wrong', count=one.still_open|length, tried=one.tried, minutes=one.minutes) }}{% endif -%}
+</dd></div>
+{% endfor %}
+</dl>
+{% endif %}
+
+<h2>{{ t('strength.heading') }}</h2>
+{% if result.rules is none %}
+<p>{{ t('strength.not_measured') }}</p>
+{% else %}
+<p>{{ t('strength.intro') }}</p>
+<p><b>{{ t('strength.result', noticed=noticed, all=result.rules|length) }}</b></p>
+{% if missed %}
+<p>{{ t('strength.missed') }}</p>
+<ul>
+{% for rule in missed %}<li>{{ t.place(rule.table) }}: {{ t('strength.on') if rule.part == 'on' else t('strength.rule', name=rule.name) }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if halves %}
+<details><summary>{{ t('strength.halves', count=halves|length) }}</summary>
+<ul>
+{% for rule in halves %}<li>{{ t.place(rule.table) }}: {{ t('strength.rule', name=rule.name) }} (<bdi dir="ltr">{{ 'with check' if rule.no_difference == ['check'] else rule.no_difference|join(', ') }}</bdi>)</li>{% endfor %}
+</ul>
+</details>
+{% endif %}
+{% endif %}
+
+{% if unjudged or left_out %}
+<h2>{{ t('open.heading') }}</h2>
+{% if unjudged %}
+<p>{{ t('open.intro') }}</p>
+<ul>
+{% for one in unjudged %}<li>{{ t('open.kind.' ~ one.kind) }} <bdi dir="ltr">{{ one.thing }}</bdi>. {{ t('open.who.' ~ (one.readable[0] if one.readable else 'nobody')) }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if left_out %}
+<h3>{{ t('open.left_out') }}</h3>
+<ul>
+{% for one in left_out %}<li><bdi dir="ltr">{{ one.thing }}</bdi>: {{ t.words(one.reason) }}{% if one.seen_by %}. {{ t('open.seen', who=t.kinds(one.seen_by)) }}{% endif %}</li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+
+{% if result.site %}
+<h2>{{ t('site.heading') }}</h2>
+<p>{{ t('site.clean', files=result.site.files) if not result.site.found else t('site.found', file=result.site.found|join(', ')) }}</p>
+{% if result.site.left_out %}<p>{{ t('site.left_out', files=result.site.left_out|join(', ')) }}</p>{% endif %}
+{% endif %}
+
+<h2>{{ t('checked.heading') }}</h2>
+<table class="counts">
+<thead><tr><th>{{ t('checked.area') }}</th><th>{{ t('checked.passed') }}</th><th>{{ t('checked.failed') }}</th><th>{{ t('checked.unclear') }}</th></tr></thead>
+<tbody>
+{% for kind, (passed, failed, open) in counts %}
+<tr><th scope="row">{{ t('checked.kind.' ~ kind) }}</th><td>{{ passed }}</td><td>{{ failed }}</td><td>{{ open }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% if unclear %}
+<p>{{ t('checked.unclear_heading') }}</p>
+<ul>
+{% for (thing, action, why), who in unclear %}<li>{{ t.thing(thing) }}, {{ t.action(action) }} ({{ t.kinds(who) }}). {{ t('checked.why.' ~ why) }}</li>{% endfor %}
+</ul>
+{% endif %}
+<p>{{ t('checked.not_covered') }}</p>
+<ul>
+{% for line in t.get('checked.limits') %}<li>{{ line }}</li>{% endfor %}
+</ul>
+{% if result.left_behind %}
+<p>{{ t('checked.left_behind') }}</p>
+<ul>{% for one in result.left_behind %}<li><bdi dir="ltr">{{ one }}</bdi></li>{% endfor %}</ul>
+{% endif %}
+
+<h2>{{ t('facts.heading') }}</h2>
+<dl class="facts">
+<div><dt>{{ t('facts.project') }}</dt><dd><bdi dir="ltr">{{ result.target }}</bdi></dd></div>
+{% if policy.authorization %}<div><dt>{{ t('facts.allowed') }}</dt><dd>{{ t.words(policy.authorization) }}</dd></div>{% endif %}
+<div><dt>{{ t('facts.data') }}</dt><dd>{{ t('facts.data_single' if policy.single_people else 'facts.data_value') }}</dd></div>
+<div><dt>{{ t('facts.time') }}</dt><dd><bdi dir="ltr">{{ result.started_at|replace('T', ' ') }}</bdi></dd></div>
+<div><dt>{{ t('facts.database') }}</dt><dd><bdi dir="ltr">{{ result.database }}</bdi></dd></div>
+<div><dt>{{ t('facts.tool') }}</dt><dd><bdi dir="ltr">supabase-access-review {{ result.tool }}</bdi></dd></div>
+<div><dt>{{ t('facts.rules') }}</dt><dd><bdi dir="ltr">{{ t('facts.rules_value', sha=result.policy_sha256[:16]) }}</bdi></dd></div>
+</dl>
+</main>
+{% endfor %}
+<script>{{ script }}</script>
+</body>
+</html>

@@ -1,0 +1,60 @@
+# How it works, and where it ends
+
+## One attempt
+
+For every table, column, view, function, bucket and tool, each kind of person tries what can be tried: read, add, change, move to another company, remove, call. Adding is tried in the name of the person of the example and in one's own name. Moving is also tried by somebody who works for both companies, because a rule that only asks where a row is lets exactly this person take it along.
+
+1. **Over the API**, with the public key and the person's own token, exactly like the app or anybody who copies the token out of the browser.
+2. **In the database**, in the role and with the claims of the same token, and always rolled back. This also tries to change or remove without naming a row, which the API does not permit and which is held by other rules. A rule that is there only for this attempt keeps all rows but the example out of it.
+
+An answer is not believed. After each attempt the rows of the review are read by the owner of the database and compared. Whatever was changed is put back before the next attempt, with everything that hangs on it, also in tables that are not in the file. Work of the other company in its own rows is no finding, and with `self` neither are rows of one's own. So a request that is answered with an error and still changed something is found, and one that is answered with "204 No Content" and did nothing is not a finding.
+
+## Data that was there before
+
+Before the review adds anything, it notes the keys of all rows in the tables it has to do with. A row from this list is never removed. A function of the app is first called where nothing of it stays, and if it would give rows of others to the review, such as the next free task, it is not called over the API and the report says "not decided". Any other effect that your functions have on the outside, such as sending an e-mail, is real: the review calls them.
+
+An account of the review is known by a mark that only the project sees, and not by its address.
+
+## When a refusal counts
+
+A refusal can mean that somebody may not, or that the attempt was wrong. So a refusal only counts if the same attempt works for somebody permitted, or for the owner of the database. Otherwise the report says "not decided". The same holds if something other than a permission was in the way, such as a value that has to be unique. Rules are checked before constraints, so a constraint of the same table that is named in the answer proves that the rules had let it through. If the API does not answer at all, a refusal by the database is not enough either.
+
+Before and after, every token is shown to the project. If one does not work, the review stops, because everything would be refused then.
+
+## Which rule is to blame
+
+In a transaction that is rolled back, each permissive policy of the table is set to `false`, one at a time, and the attempt is repeated. The one without which it fails is named. If there are several and none of them alone is enough, the report says so. On a project that is not on your computer this is not done without `--strength`, and the report names all rules that could be the one.
+
+## Would it notice?
+
+In the same way every policy is opened, first its `using` and its `with check` alone and then both, and row level security is switched off once for each table. Each time the refused attempts run again until one gets through. The number in the report is how many of these were noticed. One that was not is no proof of a gap: often another rule or a missing grant holds as well. It is a measure of the table of permissions and of the review together, on this database.
+
+This takes an exclusive lock on one table after the other, for some milliseconds. So it is only done without asking on a project on your own computer. `--strength` switches it on for another one.
+
+## How bad
+
+| | read | anything else |
+|---|---|---|
+| Without signing in, with a new account, or from another company, also through an assistant | critical | critical |
+| Somebody who has left | high | high |
+| Another role, or a colleague with the same role | medium | high |
+| An assistant that goes further than permitted, or was disconnected | medium | high |
+| A session that was signed out | low | medium |
+| Only in the database, because the API refuses it | low | low |
+| Writing into the table that says who has which role | | critical |
+
+Something permitted that does not work is high as well: people cannot do their work. Everything but "low" is for before the launch.
+
+## What is not covered
+
+- Mistakes that are not about permissions, such as foreign code in a page, payments, passwords, e-mails and limits against misuse.
+- Edge Functions and servers of the app, unless they are the assistant's. Live updates (Realtime).
+- What an assistant says or whether text in a document can mislead it. The review checks what its token can do. That is the limit that holds even if it is misled.
+- What a function does in tables that are not in the file. It is put back and removed, and does not count as something that was done.
+- Conditions on the content, such as "only as long as the invoice is a draft". The example is one row in one state. For another state, add a second review with another example.
+- Views are only read, also if one could write through them.
+- The number of a row itself, such as `id`, is not tried to be changed. Keys that point to a person or another table are.
+
+## What it leaves behind
+
+Nothing that you can see. Accounts, companies, rows and files are removed, also if you stop the review half way, and whatever could not be removed is named. That is also looked for in tables that no key leads to, so rows that your app has written into a log of its own are named and stay. If the program is killed, the next review removes what it has left. Only one can run on a project at a time. Supabase keeps a line for a removed assistant with the time of its removal. Numbers of identity columns go on from where the review left them.

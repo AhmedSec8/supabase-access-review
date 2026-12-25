@@ -1,0 +1,73 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "supabase-access-review"
+version = "0.1.0"
+description = "Who can reach what in a Supabase app: people, other companies, and AI assistants that act for somebody. Tried at two layers, with a report in English and Arabic."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "AhmedSec8" }]
+keywords = ["supabase", "row-level-security", "access-control", "multi-tenant", "mcp", "ai-agents", "security-testing"]
+classifiers = [
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "httpx>=0.28",
+    "jinja2>=3.1.6",
+    "markupsafe>=3.0",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.10",
+    "pyyaml>=6.0.2",
+]
+
+[dependency-groups]
+dev = ["mypy>=1.14", "playwright>=1.50", "pytest>=8.3", "ruff>=0.9", "types-PyYAML>=6.0.12"]
+
+[project.scripts]
+supabase-access-review = "supabase_access_review.cli:main"
+
+[project.urls]
+Source = "https://github.com/AhmedSec8/supabase-access-review"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/supabase_access_review"]
+
+# The parts by name, so that nothing that a running Supabase leaves in the folder gets in.
+[tool.hatch.build.targets.wheel.force-include]
+"demo/access.yaml" = "supabase_access_review/invoice_desk/access.yaml"
+"demo/web" = "supabase_access_review/invoice_desk/web"
+"demo/supabase/config.toml" = "supabase_access_review/invoice_desk/supabase/config.toml"
+"demo/supabase/seed.sql" = "supabase_access_review/invoice_desk/supabase/seed.sql"
+"demo/supabase/migrations" = "supabase_access_review/invoice_desk/supabase/migrations"
+"demo/supabase/functions" = "supabase_access_review/invoice_desk/supabase/functions"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/access-report", "/invoice-desk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["supabase: needs the invoice desk running on this computer", "bookings: needs examples/bookings running on this computer"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 180
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "PT", "C4", "N", "ARG", "RET", "PTH"]
+ignore = ["RUF001", "RUF003", "S101", "S603", "S608", "N802", "S704", "SIM108", "PT028"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S311", "S607", "ARG001", "SLF001"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]

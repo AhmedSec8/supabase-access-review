@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+dist/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+access-report/
+invoice-desk/
+.branches/
+.temp/
+node_modules/
