@@ -119,7 +119,7 @@ def test_a_function_that_hands_out_work_of_others(desk: Project, policy: Policy)
 
 
 def test_an_account_that_only_looks_like_one_of_a_review(desk: Project, policy: Policy) -> None:
-    anna = desk.add_person("review-20261225-anna@example.com", "local-demo-only", {})
+    anna = desk.add_person("review-20261225-anna@example.com", "local-demo-only", {}, {})
     try:
         reviewed(desk, policy)
         assert desk.db.execute("select count(*) from auth.users where id = %s", [anna]).fetchone() == (1,)

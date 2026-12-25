@@ -20,7 +20,9 @@ ANYONE = "anyone"
 """Also without signing in."""
 
 ACTIONS = ("read", "add", "change", "remove")
-IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_$]*"
+IDENTIFIER = r"[^\W\d][\w$ -]*"
+PLACE = r"\{([\w.-]+)\}"
+"""Where something is filled in: {mark}, {company}, {public.invoices}, ..."""
 
 
 class PolicyError(Exception):
@@ -47,7 +49,7 @@ PlainLoader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:tru
 
 def has_place(value: Any) -> bool:
     """Whether something is filled in there: {mark}, {company}, {person}, ..."""
-    return isinstance(value, str) and re.search(r"\{[\w.]+\}", value) is not None
+    return isinstance(value, str) and re.search(PLACE, value) is not None
 
 
 class Part(BaseModel):
@@ -73,6 +75,8 @@ Who = list[str]
 class Setup(Part):
     """How the review makes companies of its own. It works on these alone and removes them afterwards."""
 
+    account: dict[str, Any] = {}
+    """What a person tells the app at sign-up (user_metadata), if the usual names are not enough."""
     company: str | None = None
     """Adds a company and returns its id. Without it every person is a company of their own, as in an app for single people."""
     join: str | None = None
@@ -152,6 +156,8 @@ class Sessions(Part):
 
     signed_out: Literal["ends", "expires"] = "expires"
     disconnected: Literal["ends", "expires"] = "ends"
+    left: Literal["ends", "expires"] = "ends"
+    """The token of somebody who has lost the role. Where the role stands in the token itself, it is as good as before until it expires."""
 
 
 class Policy(Part):
@@ -186,8 +192,8 @@ class Policy(Part):
         found: list[str] = []
         known = {*self.roles, SELF, SIGNED_IN, ANYONE}
         for name in self.roles:
-            if name in (SELF, SIGNED_IN, ANYONE) or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
-                found.append(f'roles: "{name}" cannot be the name of a role. Use small letters, and none of {SELF}, {SIGNED_IN}, {ANYONE}')
+            if name in (SELF, SIGNED_IN, ANYONE) or not re.fullmatch(r"[^\W\d][\w-]*", name):
+                found.append(f'roles: "{name}" cannot be the name of a role. Use letters, digits, _ and -, and none of {SELF}, {SIGNED_IN}, {ANYONE}')
 
         def people(where: str, who: Who, own: str | None = None) -> None:
             for one in who:

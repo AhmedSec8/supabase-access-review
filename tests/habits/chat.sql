@@ -1,0 +1,15 @@
+create table public.rooms (id uuid primary key default gen_random_uuid(), name text, created_by uuid references auth.users default auth.uid());
+create table public.participants (room_id uuid references public.rooms on delete cascade, user_id uuid references auth.users on delete cascade, last_read timestamptz, primary key (room_id, user_id));
+create table public.messages (id bigint generated always as identity primary key, room_id uuid not null references public.rooms on delete cascade, sender_id uuid not null references auth.users, content text not null check (char_length(content) > 0), reply_to bigint references public.messages, created_at timestamptz not null default now());
+create table public.reactions (message_id bigint references public.messages on delete cascade, user_id uuid references auth.users on delete cascade, emoji text not null, primary key (message_id, user_id, emoji));
+create or replace function public.in_room(r uuid) returns boolean language sql stable security definer set search_path = '' as $$ select exists (select from public.participants p where p.room_id = r and p.user_id = auth.uid()) $$;
+alter table public.rooms enable row level security; alter table public.participants enable row level security; alter table public.messages enable row level security; alter table public.reactions enable row level security;
+create policy a on public.rooms for select to authenticated using (created_by = auth.uid() or public.in_room(id));
+create policy b on public.rooms for insert to authenticated with check (created_by = auth.uid());
+create policy c on public.participants for select to authenticated using (public.in_room(room_id));
+create policy d on public.participants for insert to authenticated with check (exists (select from public.rooms r where r.id = room_id and r.created_by = auth.uid()));
+create policy e on public.messages for select to authenticated using (public.in_room(room_id));
+create policy f on public.messages for insert to authenticated with check (sender_id = auth.uid() and public.in_room(room_id));
+create policy g on public.reactions for all to authenticated using (user_id = auth.uid());
+create function public.no_removing() returns trigger language plpgsql as $$ begin raise exception 'messages stay'; end $$;
+create trigger stays before delete on public.messages for each row when (current_user = 'authenticated') execute function public.no_removing();

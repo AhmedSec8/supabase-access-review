@@ -11,7 +11,7 @@ import datetime
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import psycopg
@@ -19,191 +19,33 @@ import yaml
 
 from .attempts import Result as Tried
 from .attempts import Task, Tries
+from .guess import (
+    OPEN,
+    accepted,
+    another,
+    fields,
+    from_a_list,
+    given_roles,
+    highest,
+    in_order,
+    link_companies,
+    open_tables,
+    roles_in_token,
+    row_of_company,
+    setup_for,
+    setup_in_token,
+    setup_of,
+    tables_of,
+    team_by_hand,
+    team_of,
+    value_for,
+    with_parents,
+)
 from .policy import SELF, PlainLoader, Policy, PolicyError, Sessions, Setup, Table, Words, has_place, read
-from .project import Project, ProjectError, undisturbed
-from .review import tasks
-from .rows import quoted
+from .project import Caller, Project, ProjectError, undisturbed
+from .review import expected, tasks
+from .rows import ACCOUNTS, NOT_OURS, quoted
 from .stage import Stage
-
-ROLE_LIKE = re.compile(r"(^|_)(role|type|level|kind)$")
-USERS = "auth.users"
-
-
-@dataclass
-class Field:
-    name: str
-    type: str
-    needed: bool
-    """Without a value, a default or a trigger that is known, a row cannot be added."""
-    points_to: str | None = None
-    choices: list[str] = field(default_factory=list)
-    alone: bool = False
-    """Part of a unique index, so that a second row needs another value."""
-    key: bool = False
-    """The whole primary key."""
-
-
-@dataclass
-class Team:
-    members: str
-    companies: str
-    company_column: str
-    person_column: str
-    role_column: str | None
-    role_type: str | None
-    roles: list[str]
-
-
-@dataclass
-class Given:
-    """The table that gives people a role in the whole app, as in many apps without companies."""
-
-    table: str
-    person_column: str
-    role_column: str
-    role_type: str | None
-    roles: list[str]
-
-
-def fields(db: psycopg.Connection[Any], table: str) -> list[Field]:
-    rows = db.execute(
-        """
-        select a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull and not a.atthasdef and a.attidentity = '' and a.attgenerated = '',
-               (select n.nspname || '.' || f.relname from pg_constraint c join pg_class f on f.oid = c.confrelid join pg_namespace n on n.oid = f.relnamespace
-                where c.conrelid = a.attrelid and c.contype = 'f' and c.conkey = array[a.attnum] limit 1),
-               coalesce((select array_agg(e.enumlabel::text order by e.enumsortorder) from pg_enum e where e.enumtypid = a.atttypid), '{}'),
-               coalesce((select string_agg(pg_get_constraintdef(c.oid), ' ') from pg_constraint c
-                         where c.conrelid = a.attrelid and c.contype = 'c' and c.conkey = array[a.attnum]), ''),
-               exists (select from pg_index i where i.indrelid = a.attrelid and i.indisunique and a.attnum = any (i.indkey)),
-               exists (select from pg_index i where i.indrelid = a.attrelid and i.indisprimary and i.indnkeyatts = 1 and a.attnum = any (i.indkey))
-        from pg_attribute a where a.attrelid = to_regclass(%s) and a.attnum > 0 and not a.attisdropped order by a.attnum
-        """,
-        [quoted(table)],
-    ).fetchall()
-    found = []
-    for name, kind, needed, points_to, labels, checks, alone, key in rows:
-        listed = re.findall(r"'((?:[^']|'')*)'::", checks) if re.search(r"= ANY|= '", checks) else []
-        found.append(Field(name, kind, needed, points_to, list(labels) or [one.replace("''", "'") for one in dict.fromkeys(listed)], alone, key))
-    return found
-
-
-def every_table(db: psycopg.Connection[Any]) -> list[str]:
-    """The app's own tables that somebody with the public key may ask for anything."""
-    rows = db.execute(
-        "select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace "
-        "where c.relkind in ('r', 'p') and n.nspname !~ '^(pg_|auth$|storage$|realtime$|vault$|extensions$|graphql|supabase_|information_schema|net$|cron$|pgsodium)' "
-        "and exists (select from pg_index i where i.indrelid = c.oid and i.indisprimary) "
-        "and (has_table_privilege('authenticated', c.oid, 'delete') or has_any_column_privilege('authenticated', c.oid, 'select, insert, update')) order by 1"
-    ).fetchall()
-    return [table for (table,) in rows]
-
-
-def team_of(shapes: dict[str, list[Field]]) -> Team | None:
-    """The table that says who belongs to which company: it points to the accounts and to one other table, and has a role."""
-    best: tuple[int, Team] | None = None
-    for table, columns in shapes.items():
-        people = [one for one in columns if one.points_to == USERS]
-        others = [one for one in columns if one.points_to and one.points_to != USERS and one.points_to in shapes and one.points_to != table]
-        for person in people:
-            for company in others:
-                role = next((one for one in columns if ROLE_LIKE.search(one.name)), None)
-                score = 4 * bool(role and role.choices) + 2 * bool(role) + bool(re.search(r"member|team|user|staff|people", table)) - max(0, len(columns) - 8)
-                if score < 2:
-                    continue
-                enum, choices = (enum_of(role), role.choices) if role else (None, [])
-                team = Team(table, str(company.points_to), company.name, person.name, role.name if role else None, enum, choices)
-                if best is None or score > best[0]:
-                    best = (score, team)
-    return best[1] if best else None
-
-
-def given_roles(shapes: dict[str, list[Field]]) -> Given | None:
-    for table, columns in shapes.items():
-        person = next((one for one in columns if one.points_to == USERS), None)
-        role = next((one for one in columns if ROLE_LIKE.search(one.name) and len(one.choices) > 1), None)
-        if person and role and re.search(r"role|member|staff|admin", table):
-            return Given(table, person.name, role.name, enum_of(role), role.choices)
-    return None
-
-
-def enum_of(role: Field) -> str | None:
-    return None if role.type.startswith(("text", "character")) else role.type
-
-
-def value_for(one: Field, team: Team | None, known: dict[str, str]) -> Any:
-    """Something that such a column accepts, as far as the database tells."""
-    if one.points_to == USERS:
-        return "{person}"
-    if team and one.points_to == team.companies:
-        return "{company}"
-    if one.points_to:
-        return "{" + known.get(one.points_to, one.points_to) + "}"
-    if one.choices:
-        return one.choices[0]
-    kind = one.type
-    if kind.startswith(("text", "character")):
-        return "{mark}"
-    if kind in ("integer", "bigint", "smallint", "numeric", "real", "double precision") or kind.startswith("numeric"):
-        return 1
-    if kind == "boolean":
-        return False
-    if kind.startswith(("timestamp", "date")):
-        return "2026-01-02"
-    return {} if kind in ("json", "jsonb") else "{company}" if kind == "uuid" else "{mark}"
-
-
-def setup_of(team: Team, shapes: dict[str, list[Field]]) -> Setup:
-    def insert(table: str, values: dict[str, str]) -> str:
-        return f"insert into {table} ({', '.join(values)}) values ({', '.join(values.values())})"
-
-    def sql(value: Any) -> str:
-        return value if isinstance(value, str) and value.startswith("{") else "'" + str(value).replace("'", "''") + "'"
-
-    company = {one.name: sql(value_for(one, None, {})) for one in shapes[team.companies] if one.needed}
-    if not any(value == "{mark}" for value in company.values()):
-        text = next((one.name for one in shapes[team.companies] if one.type.startswith(("text", "character")) and not one.choices), None)
-        company |= {text: "{mark}"} if text else {}
-    join = {team.company_column: "{company}", team.person_column: "{person}"}
-    if team.role_column:
-        join[team.role_column] = "{role}" + (f"::{team.role_type}" if team.role_type else "")
-    join |= {one.name: sql(value_for(one, team, {})) for one in shapes[team.members] if one.needed and one.name not in join}
-    return Setup(
-        company=insert(team.companies, company) + " returning id",
-        join=insert(team.members, join) + " on conflict do nothing",
-        leave=f"delete from {team.members} where {team.company_column} = {{company}} and {team.person_column} = {{person}}",
-        clean=f"delete from {team.companies} where id = {{company}}",
-    )
-
-
-def setup_for(given: Given, columns: list[Field]) -> Setup:
-    """Without companies, joining only means to get the role, and leaving to lose it."""
-    role = "{role}" + (f"::{given.role_type}" if given.role_type else "")
-    names, values = [given.person_column, given.role_column], ["{person}", role]
-    for one in columns:
-        if one.needed and one.name not in names:
-            names.append(one.name)
-            values.append("{mark}")
-    return Setup(
-        join=f"insert into {given.table} ({', '.join(names)}) values ({', '.join(values)}) on conflict do nothing",
-        leave=f"delete from {given.table} where {given.person_column} = {{person}} and {given.role_column} = {role}",
-    )
-
-
-def in_order(shapes: dict[str, list[Field]]) -> list[str]:
-    """Tables that others point to come first, because their examples are needed."""
-    found: list[str] = []
-
-    def add(table: str, way: tuple[str, ...]) -> None:
-        if table in found or table in way or table not in shapes:
-            return
-        for one in shapes[table]:
-            if one.points_to:
-                add(one.points_to, (*way, table))
-        found.append(table)
-
-    for table in shapes:
-        add(table, ())
-    return found
 
 
 @dataclass
@@ -230,52 +72,98 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
     for tables whose row may be there already or not.
     """
     db = project.db
-    shapes = {table: fields(db, table) for table in every_table(db)}
-    if not shapes:
+    shapes = tables_of(db)
+    schemas = given.schemas if given else offered(project)
+    if given:
+        team = team_by_hand(shapes, given.setup) if given.setup.company else None
+        team = (team_of(db, shapes) or team) if team else None
+    else:
+        team = team_of(db, shapes)
+    if team:
+        link_companies(shapes, team)
+    behind = db.execute(f"select array_agg(nspname::text) from pg_namespace where nspname !~ '{NOT_OURS}'").fetchone()
+    # Some apps offer nothing but functions. Then their tables are tried in the database.
+    wanted = with_parents(db, shapes, open_tables(db, schemas) or open_tables(db, behind[0] if behind else []))
+    if not wanted & set(shapes):
         raise ProjectError("The project has no tables that the app could ask. Are the migrations applied?")
-    team = team_of(shapes)
-    alone = None if team or given else given_roles(shapes)
-    roles = list(given.roles) if given else team.roles if team and team.roles else alone.roles if alone else ["user"]
-    names = {re.sub(r"\W+", "_", role).lower(): role for role in roles}
-    if any(label != role for label, role in names.items()):
-        raise ProjectError(f"The names of the roles ({', '.join(roles)}) are not plain small letters. Write the policy by hand, with these names in setup.join")
-    setup = given.setup if given else setup_of(team, shapes) if team else setup_for(alone, shapes[alone.table]) if alone else Setup()
+    alone = None if team or given else given_roles(db, shapes)
+    token = None if team or alone or given else roles_in_token(db)
+    written = team.roles if team else alone.role.choices if alone else token[1] if token else []
+    labels = {role: label_of(role) for role in written} or {"user": "user"}
+    roles = list(given.roles) if given else list(dict.fromkeys(labels.values()))
+    last = roles[-1]
+    setup = given.setup if given else setup_of(db, team, shapes) if team else setup_for(alone, shapes[alone.table]) if alone else setup_in_token(token[0]) if token else Setup()
+    if setup.join and not given:
+        setup = setup.model_copy(update={"join": with_names(setup.join, labels), "leave": setup.leave and with_names(setup.leave, labels)})
     tables: dict[str, Table] = {}
     skipped: dict[str, str] = {}
     others: dict[str, Table] = {}
     for table in in_order(shapes):
+        if table not in wanted:
+            continue
         columns = shapes[table]
-        if team and table == team.companies:
-            text = next((one.name for one in columns if one.type.startswith(("text", "character")) and not one.choices), None)
-            values = {one.name: value_for(one, None, {}) for one in columns if one.needed or one.name == text}
-            tables[table] = Table(company="id", row={"id": "{company}"}, add_with=values if any(map(has_place, values.values())) else None)
+        key = next((one.name for one in columns if one.key), None)
+        if team and table == team.companies and key:
+            values = row_of_company(db, team, shapes)
+            tables[table] = Table(company=key, row={key: "{company}"}, add_with=values if any(map(has_place, values.values())) else None)
             continue
         if team and table == team.members:
-            row = {team.company_column: "{company}", team.person_column: "{" + roles[-1] + "}"}
-            values = {one.name: value_for(one, team, {}) for one in columns if one.needed} | row | ({team.role_column: roles[0]} if team.role_column else {})
-            tables[table] = Table(company=team.company_column, row=row, add_with=values)
+            row = {team.person.name: "{" + last + "}"} | ({} if team.person.by_itself else {team.company.name: "{company}"})
+            joining = {team.company.name: "{company}", team.person.name: "{person}"} | ({team.role.name: highest(team.role)} if team.role else {})
+            values = {one.name: value_for(one, team) for one in columns if one.needed} | joining
+            tables[table] = Table(company=team.company.name, belongs_to=last if team.person.by_itself else None, row=row, add_with=values)
+            continue
+        if (alone and table == alone.table) or (team and team.given and team.given.table == table):
+            by = alone or team.given  # type: ignore[union-attr]
+            assert by is not None
+            most = {one.name: value_for(one, team) for one in columns if one.needed} | {by.person.name: "{person}", by.role.name: highest(by.role)}
+            tables[table] = Table(belongs_to=last, row={by.person.name: "{person}"}, add_with=most)
             continue
         company = next((one.name for one in columns if team and one.points_to == team.companies), None)
-        person = next((one.name for one in columns if one.points_to == USERS), None)
-        marked = next((one.name for one in columns if one.type.startswith(("text", "character")) and not one.choices), None)
-        example = {one.name: value_for(one, team, {}) for one in columns if one.needed or one.name in (company, person, marked)}
-        if given and given.setup.company and not team:
-            example = {}
-        missing = [one.points_to for one in columns if one.name in example and one.points_to and one.points_to not in (USERS, team.companies if team else "", *tables)]
-        if missing or not example:
-            skipped[table] = f"needs a row of {missing[0]}" if missing else "no column to fill"
+        person = next((one.name for one in columns if one.points_to == ACCOUNTS), None)
+        marked = next((one.name for one in columns if one.is_text and not one.choices and not one.points_to and one.fits and has_place(one.fits[0])), None)
+        example = {one.name: value_for(one, team) for one in columns if one.needed or one.name in (company, person, marked)}
+        known = {ACCOUNTS, *([team.companies] if team else []), *tables}
+        missing = []
+        for one in columns:
+            if one.name in example and one.points_to and one.points_to not in known:
+                example[one.name] = from_a_list(db, one.points_to)
+                missing += [one.points_to] if example[one.name] is None else []
+        if missing or not any(map(has_place, example.values())):
+            skipped[table] = f"needs a row of {missing[0]}" if missing else "no column in which a row of the review could be recognised"
             continue
-        tables[table] = Table(company=company, belongs_to=roles[-1] if person else None, example=example)
-        if alone and table == alone.table:
-            most = {alone.person_column: "{person}", alone.role_column: roles[0]}
-            tables[table] = Table(belongs_to=roles[-1], row={alone.person_column: "{person}"}, add_with=most)
-        elif any(one.key and one.points_to == USERS for one in columns):  # such as a profile, which the app often makes by itself
+        above = any(one.points_to in tables and tables[str(one.points_to)].belongs_to for one in columns if one.name in example)  # such as a line of an order
+        example = accepted(db, table, columns, example)
+        tables[table] = Table(company=company, belongs_to=last if person or above else None, example=example)
+        if any(one.name == person and one.by_itself for one in columns):  # such as a profile, which the app often makes by itself
             others[table] = tables[table]
-            tables[table] = Table(company=company, belongs_to=roles[-1], row={str(person): "{person}"}, add_with=example)
+            tables[table] = Table(company=company, belongs_to=last, row={str(person): "{person}"}, add_with=example)
     if given:
         return given.model_copy(update={"tables": tables}), skipped, others
-    policy = Policy(format=1, title=Words(en=title), roles={role: Words(en=role.capitalize()) for role in roles}, setup=setup, tables=tables)
+    policy = Policy(format=1, title=Words(en=title), roles={role: Words(en=role.replace("_", " ").capitalize()) for role in roles}, setup=setup, tables=tables, schemas=schemas)
     return policy, skipped, others
+
+
+def offered(project: Project) -> list[str]:
+    """The schemas that the API answers for. It is asked for a table that is not there, and says which part of that it does not know."""
+    rows = project.db.execute(f"select nspname from pg_namespace where nspname !~ '{NOT_OURS}' order by nspname <> 'public', nspname").fetchall()
+    ask = {schema: project.ask(Caller("stranger", "stranger"), "GET", "/rest/v1/access_review", headers={"Accept-Profile": schema}) for (schema,) in rows}
+    return [schema for schema, answer in ask.items() if answer.status_code != 406] or ["public"]
+
+
+def label_of(role: str) -> str:
+    """The name of a role in the file. The database may write it with spaces."""
+    label = re.sub(r"[^\w-]+", "_", role).strip("_-")
+    return label if re.match(r"[^\W\d]", label) else f"role_{label}"
+
+
+def with_names(text: str, labels: dict[str, str]) -> str:
+    """Where the file has another name for a role than the database, the SQL says which one is meant."""
+    different = {label: role for role, label in labels.items() if label != role}
+    if not different:
+        return text
+    cases = " ".join("when '{}' then '{}'".format(label, role.replace("'", "''")) for label, role in different.items())
+    return text.replace("{role}", f"(case {{role}} {cases} else {{role}} end)")
 
 
 def draft(project: Project, title: str, given: Beginning | None = None, say: Callable[[str], None] = lambda _: None) -> str:
@@ -297,7 +185,7 @@ def draft(project: Project, title: str, given: Beginning | None = None, say: Cal
             # With "self" for everybody a row in one's own name is only tried by people from outside, where it would be a hole.
             stage.policy = policy.model_copy(update={"tables": {name: table.model_copy(update={"add": [SELF]}) for name, table in policy.tables.items()}})
             tables = {name: measured(stage, name, table) for name, table in policy.tables.items()}
-            sessions = Sessions(signed_out="ends" if signing_out_ends(stage, tables) else "expires")
+            sessions = Sessions(signed_out="ends" if signing_out_ends(stage, tables) else "expires", left="ends" if leaving_ends(stage, tables) else "expires")
             break
         except ProjectError as problem:
             told = re.match(r"tables\.([\w.]+): (.*)", str(problem), re.DOTALL)
@@ -317,22 +205,29 @@ def draft(project: Project, title: str, given: Beginning | None = None, say: Cal
         finally:
             with undisturbed(say):
                 stage.clean()
-    return written(policy.model_copy(update={"tables": tables, "sessions": sessions}), skipped, stubs, stage.left_behind, callable_things(project.db))
+    return written(policy.model_copy(update={"tables": tables, "sessions": sessions}), skipped, stubs, stage.left_behind, callable_things(project.db, policy.schemas))
 
 
-def callable_things(db: psycopg.Connection[Any]) -> list[str]:
+def callable_things(db: psycopg.Connection[Any], schemas: list[str]) -> list[str]:
     """What people can use besides tables, and what the draft cannot write by itself."""
     functions = db.execute(
         "select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' from pg_proc p join pg_namespace n on n.oid = p.pronamespace "
-        "where n.nspname = 'public' and p.prokind = 'f' and p.prorettype <> 'trigger'::regtype and has_function_privilege('authenticated', p.oid, 'execute') "
-        "and not exists (select from pg_depend d where d.objid = p.oid and d.deptype = 'e') order by 1"
+        "where n.nspname = any (%s) and p.prokind = 'f' and p.prorettype <> 'trigger'::regtype and has_function_privilege('authenticated', p.oid, 'execute') "
+        "and not exists (select from pg_depend d where d.objid = p.oid and d.deptype = 'e') order by 1",
+        [schemas],
     ).fetchall()
     views = db.execute(
-        "select 'view ' || n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('v', 'm') "
-        "and has_any_column_privilege('authenticated', c.oid, 'select') order by 1"
+        "select 'view ' || n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = any (%s) and c.relkind in ('v', 'm') "
+        "and has_any_column_privilege('authenticated', c.oid, 'select') order by 1",
+        [schemas],
+    ).fetchall()
+    no_key = db.execute(
+        f"select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname = any (%s) "
+        f"and not exists (select from pg_index i where i.indrelid = c.oid and i.indisprimary) and ({OPEN}) order by 1",
+        [schemas],
     ).fetchall()
     buckets = db.execute("select 'bucket ' || id || case when public then ' (public)' else '' end from storage.buckets order by 1").fetchall()
-    return [one for (one,) in [*views, *functions, *buckets]]
+    return [*(f"table {table} (it has no primary key, so it can only stand under leave_out)" for (table,) in no_key), *(one for (one,) in [*views, *functions, *buckets])]
 
 
 def signing_out_ends(stage: Stage, tables: dict[str, Table]) -> bool:
@@ -344,6 +239,16 @@ def signing_out_ends(stage: Stage, tables: dict[str, Table]) -> bool:
     return bool(readable) and all(Tries(stage).database(old, task).result is not Tried.DONE for task in readable)
 
 
+def leaving_ends(stage: Stage, tables: dict[str, Table]) -> bool:
+    """Whether somebody who has lost the role is refused at once. If the role stands in the token, it takes until that expires."""
+    former = stage.callers.get("former")
+    if former is None or former.role is None:
+        return True
+    policy, tries, before = stage.policy.model_copy(update={"tables": tables}), Tries(stage), stage.one.people[former.role]
+    of_the_role = [task for task in tasks(policy, stage) if task.action != "move" and expected(policy, task, before) and not expected(policy, task, former)]
+    return all(tries.database(former, task).result is not Tried.DONE for task in of_the_role)
+
+
 def sendable(db: psycopg.Connection[Any], name: str, table: Table) -> Table:
     """The example has values that only the database may write. What a person sends to add a row leaves them out."""
     if table.example is None:
@@ -353,7 +258,7 @@ def sendable(db: psycopg.Connection[Any], name: str, table: Table) -> Table:
     for one in fields(db, name):  # a second row beside the example
         if one.alone and one.name in sent and not one.points_to:
             value = sent[one.name]
-            sent[one.name] = one.choices[-1] if one.choices else value + 1 if type(value) is int else f"{value}-2" if value == "{mark}" else value
+            sent[one.name] = another(one, value)
     return table if sent == table.example else table.model_copy(update={"add_with": sent})
 
 
@@ -382,6 +287,10 @@ def measured(stage: Stage, name: str, table: Table) -> Table:
                 found.append(role)
         return found
 
+    if not who("add") and (table.example or table.add_with):  # perhaps only some may, and in their own name, such as an invitation
+        own = Tries(stage)
+        own.policy = stage.policy.model_copy(update={"tables": {**stage.policy.tables, name: table.model_copy(update={"add": []})}})
+        can["add", ""] = [caller.id for caller in stage.callers.values() if own.database(caller, Task("table", name, "add")).result is Tried.DONE]
     columns = {column: who("change", column) for action, column in can if action == "change"}
     change: dict[str, list[str]] | list[str] = {column: roles for column, roles in columns.items() if roles}
     every = {str(task.column) for task in tasks(stage.policy, stage) if task.thing == name and task.action == "change"} - set(stage.shapes[name].key)

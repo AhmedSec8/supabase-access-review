@@ -54,7 +54,7 @@ exclude = ["/access-report", "/invoice-desk"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
-markers = ["supabase: needs the invoice desk running on this computer", "bookings: needs examples/bookings running on this computer"]
+markers = ["supabase: needs the invoice desk running on this computer", "bookings: needs examples/bookings running on this computer", "habits: needs tests/habits running on this computer"]
 filterwarnings = ["error"]
 
 [tool.ruff]

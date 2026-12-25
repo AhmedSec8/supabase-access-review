@@ -13,7 +13,7 @@ Kind = Literal["table", "file", "function", "tool"]
 Direction = Literal["too_much", "too_little", "unlisted", "secret"]
 RulePart = Literal["on", "rule"]
 Half = Literal["using", "check"]
-Old = Literal["signed_out", "disconnected"]
+Old = Literal["left", "signed_out", "disconnected"]
 
 
 class Verdict(str, Enum):

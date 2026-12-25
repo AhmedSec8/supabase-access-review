@@ -16,6 +16,7 @@ from typing import Any
 
 import psycopg
 from psycopg import sql
+from psycopg.types.json import Jsonb
 
 from .project import ProjectError, name
 
@@ -26,6 +27,8 @@ Signs = Callable[[str], list[sql.Composable]]
 """How to know a row of the review in a table by itself. Whatever hangs on such a row is one as well."""
 
 ACCOUNTS = "auth.users"
+USER_LIKE = re.compile(r"^(user|owner|author|creator|auth|auth_user)_?id$|^(created|owned|added|uploaded)_?by(_?id)?$|^(uid|user|owner|author|creator)$", re.IGNORECASE)
+"""How a column is usually called that names an account. Many apps do not tell the database that it does."""
 NOT_OURS = "^(auth|storage|realtime|vault|extensions|net|cron|graphql|graphql_public|pgbouncer|information_schema|pg_.*|pgsodium.*|supabase_.*|_.*)$"
 
 
@@ -47,9 +50,9 @@ class Shape:
     columns: list[Column]
     protected: bool
     people: list[str]
-    """Columns that point to an account."""
+    """Columns that name an account."""
     points: list[str]
-    """Columns that point to another table."""
+    """Columns that point to another table or name an account."""
     constraints: frozenset[str] = frozenset()
     view: str = ""
     """If it is no table: view, view_as_asker (security_invoker) or materialized_view."""
@@ -78,7 +81,10 @@ class Rows:
 
     def _add_what_hangs_on_them(self, db: psycopg.Connection[Any]) -> None:
         """Tables that point to one in the file or to an account. The app writes there by itself, and removing a row reaches them."""
-        todo = [*self.listed, ACCOUNTS]
+        for table in self._that_name_accounts(db):
+            if table not in self.shapes:
+                self.shapes[table] = shape(db, table)
+        todo = [*self.shapes, ACCOUNTS]
         while todo:
             for link in self.links.get(todo.pop(), []):
                 if link.table in self.shapes or re.match(NOT_OURS, link.table.split(".", 1)[0]):
@@ -88,6 +94,16 @@ class Rows:
                 except ProjectError:  # without a primary key
                     continue
                 todo.append(link.table)
+
+    @staticmethod
+    def _that_name_accounts(db: psycopg.Connection[Any]) -> list[str]:
+        rows = db.execute(
+            "select n.nspname || '.' || c.relname, array_agg(a.attname::text) from pg_class c join pg_namespace n on n.oid = c.relnamespace "
+            "join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped where c.relkind in ('r', 'p') and not c.relispartition and n.nspname !~ %s "
+            "and exists (select from pg_index i where i.indrelid = c.oid and i.indisprimary) group by 1 order by 1",
+            [NOT_OURS],
+        ).fetchall()
+        return [table for table, columns in rows if any(map(USER_LIKE.search, columns))]
 
     # What was there before ----------------------------------------------------------------------------------------------------
 
@@ -278,6 +294,8 @@ def shape(db: psycopg.Connection[Any], table: str) -> Shape:
         "where c.conrelid = %s and c.contype = 'f' order by 1",
         [oid],
     ).fetchall()
+    linked = {one for one, _ in points}
+    usual = [one for one, kind, *_ in columns if one not in linked and USER_LIKE.search(one) and kind.startswith(("uuid", "text", "character"))]
     constraints = db.execute(
         "select conname from pg_constraint where conrelid = %s union select x.relname from pg_index i join pg_class x on x.oid = i.indexrelid where i.indrelid = %s", [oid, oid]
     ).fetchall()
@@ -285,8 +303,8 @@ def shape(db: psycopg.Connection[Any], table: str) -> Shape:
         key=[one for (one,) in key],
         columns=[Column(*column) for column in columns],
         protected=protected,
-        people=[one for one, person in points if person],
-        points=[one for one, _ in points],
+        people=[*(one for one, person in points if person), *usual],
+        points=[*(one for one, _ in points), *usual],
         constraints=frozenset(one for (one,) in constraints),
     )
 
@@ -318,3 +336,10 @@ def values_of(row: str) -> set[str]:
     """What stands in the fields of a row, as text."""
     fields: dict[str, Any] = json.loads(row)
     return {str(value) for value in fields.values() if value is not None}
+
+
+def adapted(value: Any, kind: str = "") -> Any:
+    """A list is JSON, or text such as {a,b} for a column with a list in it, of which the database knows the type."""
+    if isinstance(value, list) and kind.endswith("[]"):
+        return "{" + ",".join("null" if one is None else adapted(one, kind) if isinstance(one, list) else json.dumps(str(one), ensure_ascii=False) for one in value) + "}"
+    return Jsonb(value) if isinstance(value, dict | list) else value

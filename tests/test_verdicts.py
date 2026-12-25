@@ -65,11 +65,13 @@ def test_the_same_value_proves_nothing() -> None:
         ({"code": "23502", "message": 'null value in column "a" of relation "log" violates not-null constraint'}, False),
         ({"code": "23514", "message": "last_manager"}, False),  # raised by a trigger, which may be the check of permissions itself
         ({"code": "42501", "message": 'new row violates row-level security policy for table "t"'}, False),
+        ({"code": "23503", "message": 'update or delete on table "t" violates foreign key constraint "items_t_fkey" on table "items"'}, False),
         ([], False),
     ],
 )
 def test_a_constraint_means_that_the_rules_had_let_it_through(body: Any, through: bool) -> None:
     assert is_constraint(httpx.Response(400, json=body), "public.t", frozenset({"t_status_check", "t_pkey"})) is through
+    assert is_constraint(httpx.Response(400, json=body), "public.t", frozenset({"t_status_check", "t_pkey"}), removing=True) is (through or "foreign key" in str(body))
 
 
 def test_what_nobody_has_written_down() -> None:

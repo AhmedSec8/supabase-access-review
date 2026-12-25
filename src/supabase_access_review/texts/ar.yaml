@@ -131,6 +131,7 @@ assistant:
 
 sessions:
   heading: الجلسات القديمة
+  left: بعد فقدان الدور
   signed_out: بعد تسجيل الخروج
   disconnected: بعد إلغاء ربط المساعد
   closed: "لم يعد رمز الدخول القديم يفتح شيئًا. (عدد ما جُرّب: {tried})"

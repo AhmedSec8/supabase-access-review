@@ -15,6 +15,9 @@ inputs:
   site:
     description: A folder with the finished pages of the app, to look for a secret key in them
     default: ""
+  cli:
+    description: The version of the Supabase CLI, such as 2.122.1 for a config.toml that is older than version 3
+    default: 3.8.0
   artifact:
     description: The name under which the report is kept
     default: access-report
@@ -28,9 +31,11 @@ runs:
     - name: Start Supabase
       shell: bash
       working-directory: ${{ inputs.project }}
+      env:
+        CLI: ${{ inputs.cli }}
       run: |
-        npx --yes supabase@3.8.0 status > /dev/null 2>&1 ||
-          npx --yes supabase@3.8.0 start --exclude studio,imgproxy,logflare,vector,realtime,postgres-meta,mailpit,supavisor > /dev/null
+        npx --yes "supabase@$CLI" status > /dev/null 2>&1 ||
+          npx --yes "supabase@$CLI" start --exclude studio,imgproxy,logflare,vector,realtime,postgres-meta,mailpit,supavisor > /dev/null
     - name: Review
       shell: bash
       env:

@@ -1,0 +1,8 @@
+# The database does not say how somebody gets into a company here, so a person does.
+roles:
+  member: {en: Member}
+setup:
+  company: insert into public.tenants (name) values ({mark}) returning id
+  join: update auth.users set raw_app_meta_data = raw_app_meta_data || jsonb_build_object('tenant_id', {company}::uuid) where id = {person}
+  leave: update auth.users set raw_app_meta_data = raw_app_meta_data - 'tenant_id' where id = {person}
+  clean: delete from public.tenants where id = {company}

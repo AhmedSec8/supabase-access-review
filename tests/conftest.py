@@ -14,7 +14,7 @@ ROOT = Path(__file__).parent.parent
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Only one Supabase can run at a time, because they share the port. NEEDS_SUPABASE names the one that has to be there."""
-    for marker, folder in (("supabase", ROOT / "demo"), ("bookings", ROOT / "examples" / "bookings")):
+    for marker, folder in (("supabase", ROOT / "demo"), ("bookings", ROOT / "examples" / "bookings"), ("habits", ROOT / "tests" / "habits")):
         wanted = [item for item in items if item.get_closest_marker(marker)]
         if not wanted or os.environ.get("NEEDS_SUPABASE") == marker:
             continue

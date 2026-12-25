@@ -28,11 +28,12 @@ import psycopg
 from psycopg import sql
 
 from . import __version__
+from .guess import fields, from_a_list
 from .policy import SELF, Function
-from .project import PROTOCOL, Caller, name
+from .project import PROTOCOL, Caller, ProjectError, name
 from .record import Kind
-from .rows import State, quoted, where
-from .stage import ALIVE, Stage, adapted, first_line
+from .rows import ACCOUNTS, State, adapted, quoted, where
+from .stage import ALIVE, Stage, first_line
 
 
 class Result(str, Enum):
@@ -123,7 +124,7 @@ class Tries:
         if task.action == "add":
             return self._first_done([partial(self._api_add, caller, task.thing, path, headers, row) for row in self._rows_to_add(caller, task.thing)])
         if task.action == "remove":
-            return self._effect(caller, self._send(caller, "DELETE", path, params=only, headers=headers), table=task.thing)
+            return self._effect(caller, self._send(caller, "DELETE", path, params=only, headers=headers), table=task.thing, removing=True)
         value = self._new_value(task)
         attempt = self._effect(caller, self._send(caller, "PATCH", path, params=only, json=plain({task.column: value}), headers=headers), table=task.thing)
         return replace(attempt, same=value == self._value(task) and not attempt.changed)
@@ -181,7 +182,15 @@ class Tries:
         return (list(test), test) if test else (list(key), key)  # with nothing open it is asked all the same: the answer is what counts
 
     def _effect(
-        self, caller: Caller, answer: httpx.Response | Attempt, marks: tuple[str, ...] = (), *, table: str | None = None, own_is_fine: bool = False, failed: bool = False
+        self,
+        caller: Caller,
+        answer: httpx.Response | Attempt,
+        marks: tuple[str, ...] = (),
+        *,
+        table: str | None = None,
+        own_is_fine: bool = False,
+        failed: bool = False,
+        removing: bool = False,
     ) -> Attempt:
         """Judges by what is there now, and puts it back. [table] is the one that was written to, and [failed] what a tool says."""
         now = self.stage.state()
@@ -199,7 +208,7 @@ class Tries:
             return Attempt("api", Result.DONE, said)
         if good:
             return Attempt("api", Result.NOTHING, said + (", only something of one's own" if changed else ", nothing changed"))
-        if table and is_constraint(answer, table, self.stage.shapes[table].constraints):
+        if table and is_constraint(answer, table, self.stage.shapes[table].constraints, removing=removing):
             return Attempt("api", Result.DONE, f"{said}, only a constraint was in the way")
         return Attempt("api", Result.BLOCKED if code[:2] in NO_ANSWER and table else Result.REFUSED, said)
 
@@ -263,6 +272,26 @@ class Tries:
         said_now = f"HTTP {answer.status_code}"
         return Attempt("api", Result.DONE if done else Result.NOTHING if answer.status_code < 300 else Result.REFUSED, said_now)
 
+    def _at_the_door(self, caller: Caller, door: str, body: dict[str, Any]) -> httpx.Response | Attempt:
+        answer = self._send(caller, "POST", door, **mcp(body))
+        if isinstance(answer, httpx.Response) and answer.status_code == 400:  # an older server, which has not run anything
+            answer = self._send(caller, "POST", door, json=body, headers={"Accept": "application/json, text/event-stream"})
+        return answer
+
+    def check_door(self) -> None:
+        """Whether the server for assistants is there at all, and has the tools that the file names. Else everything would look refused."""
+        assistant = self.policy.assistant
+        caller = next((one for one in self.stage.callers.values() if one.kind == "assistant"), None)
+        if assistant is None or not assistant.door or not assistant.tools or caller is None:
+            return
+        answer = self._at_the_door(caller, assistant.door, {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+        if isinstance(answer, Attempt) or answer.status_code in (404, 405):
+            said = answer.told if isinstance(answer, Attempt) else f"HTTP {answer.status_code}"
+            raise ProjectError(f"assistant: nothing answers at {assistant.door} ({said}). Is this the address of the MCP server, and is it running?")
+        there = [str(one.get("name")) for one in (mcp_reply(answer).get("result") or {}).get("tools", []) if isinstance(one, dict)]
+        if missing := [tool for tool in assistant.tools if there and tool not in there]:
+            raise ProjectError(f"assistant.tools.{missing[0]}: there is no such tool. There is: {', '.join(there)}")
+
     def _api_tool(self, caller: Caller, task: Task) -> Attempt:
         """A tool of the app's own MCP server, called the way an assistant calls it."""
         assistant = self.policy.assistant
@@ -275,10 +304,7 @@ class Tries:
             "method": "tools/call",
             "params": {"name": task.thing, "arguments": plain(self.stage.fill(tool.arguments, self.stage.one))},
         }
-        answer = self._send(caller, "POST", assistant.door, **mcp(body))
-        if isinstance(answer, httpx.Response) and answer.status_code == 400:  # an older server, which has not run anything
-            older = {"Accept": "application/json, text/event-stream"}
-            answer = self._send(caller, "POST", assistant.door, json=body, headers=older)
+        answer = self._at_the_door(caller, assistant.door, body)
         if not isinstance(answer, httpx.Response) or answer.status_code >= 300:
             return self._effect(caller, answer)
         reply = mcp_reply(answer)
@@ -302,6 +328,7 @@ class Tries:
         marks: tuple[str, ...] | None = None,
         by_rows: bool = False,
         own_is_fine: bool = False,
+        removing: bool = False,
         keep: bool = False,
     ) -> Attempt:
         """
@@ -319,7 +346,7 @@ class Tries:
                     rows = done.fetchall() if done.description else []
                     count = done.rowcount
             except psycopg.Error as problem:
-                return refusal(problem, table)
+                return refusal(problem, table, removing=removing)
             if marks is None and not by_rows:
                 return Attempt("database", Result.DONE if count > 0 else Result.NOTHING, f"{max(count, 0)} rows")
             db.execute("reset role")
@@ -340,8 +367,8 @@ class Tries:
             columns = sql.SQL(", ").join(sql.SQL("t.{}").format(sql.Identifier(column)) for column in columns_open)
             return self._in_database(caller, sql.SQL("select {} from {} t where {}").format(columns, table, where(test)), [])
         if task.action == "remove":
-            asked = self._in_database(caller, sql.SQL("delete from {} t where {}").format(table, where(key)), [], table=task.thing)
-            return self._without_looking(caller, task.thing, asked, sql.SQL("delete from {}").format(table))
+            asked = self._in_database(caller, sql.SQL("delete from {} t where {}").format(table, where(key)), [], table=task.thing, removing=True)
+            return self._without_looking(caller, task.thing, asked, sql.SQL("delete from {}").format(table), removing=True)
         if task.action == "add":
             return self._first_done([partial(self._database_add, caller, task.thing, row) for row in self._rows_to_add(caller, task.thing)])
         column = sql.Identifier(str(task.column))
@@ -356,9 +383,9 @@ class Tries:
         columns = sql.SQL(", ").join(map(sql.Identifier, row))
         query = sql.SQL("insert into {} ({}) values ({})").format(name(table), columns, sql.SQL(", ").join([sql.Placeholder()] * len(row)))
         own_is_fine = caller is not None and self._others_have_their_own(caller, table)
-        return self._in_database(caller, query, [adapted(value) for value in row.values()], table=table, by_rows=True, own_is_fine=own_is_fine)
+        return self._in_database(caller, query, self.stage.typed(table, row), table=table, by_rows=True, own_is_fine=own_is_fine)
 
-    def _without_looking(self, caller: Caller | None, table: str, asked: Attempt, query: sql.SQL | sql.Composed) -> Attempt:
+    def _without_looking(self, caller: Caller | None, table: str, asked: Attempt, query: sql.SQL | sql.Composed, *, removing: bool = False) -> Attempt:
         """
         The same without naming a row. Whoever names one is held by the rule for reading as well, before and after the change, and
         whoever names none only by the rule for changing. A rule that is there only for this attempt keeps all other rows of the
@@ -369,7 +396,7 @@ class Tries:
         try:
             with self.stage.tried():
                 self.stage.only_the_example(table)
-                again = self._in_database(caller, query, [], table=table, keep=True)
+                again = self._in_database(caller, query, [], table=table, removing=removing, keep=True)
         except (psycopg.errors.LockNotAvailable, psycopg.errors.InsufficientPrivilege):
             return asked
         return replace(again, told="done without naming the row") if again.result is Result.DONE else asked
@@ -407,7 +434,27 @@ class Tries:
         column = str(task.column)
         if column in table.change_to:
             return self.stage.fill(table.change_to[column], self.stage.one)
-        there = self._value(task)
+        if (task.thing, column) not in self.stage.new_values:
+            self._find_new_value(task, column)
+        return self.stage.new_values[task.thing, column]
+
+    def _find_new_value(self, task: Task, column: str) -> None:
+        """Whatever the database accepts from its owner. A color or a short code is not changed by writing something behind it."""
+        known, there = self.stage.new_values, self._value(task)
+        usual = self._usual_new_value(task, column, there)
+
+        def works(value: Any) -> bool:
+            known[task.thing, column] = value
+            return bool(plain(value) != there and self.database(None, task).result is Result.DONE)
+
+        if works(usual):
+            return
+        about = next(one for one in fields(self.project.db, task.thing) if one.name == column)
+        fits = [from_a_list(self.project.db, about.points_to, there)] if about.points_to and about.points_to != ACCOUNTS else about.fits
+        if not any(works(self.stage.fill(one, self.stage.one)) for one in fits if one is not None):
+            known[task.thing, column] = usual
+
+    def _usual_new_value(self, task: Task, column: str, there: Any) -> Any:
         kind = next(one.type for one in self.stage.shapes[task.thing].columns if one.name == column)
         if isinstance(there, bool):
             return not there
@@ -441,11 +488,12 @@ NO_ANSWER = ("23", "40", "53", "55", "57")
 """Errors that say nothing about permissions: a value that does not fit, a conflict, no room, a lock, a timeout."""
 
 
-def refusal(problem: psycopg.Error, table: str | None = None) -> Attempt:
+def refusal(problem: psycopg.Error, table: str | None = None, *, removing: bool = False) -> Attempt:
     """
     Which error is an answer to "may I?".
 
-    Rules are checked before constraints. So a constraint of the table that is written to means that the rules had let it through.
+    Rules are checked before constraints. So a constraint of the table that is written to means that the rules had let it through,
+    and so does a key of any table that keeps the row, or something that would go with it, from being removed.
     An error that a trigger or a function raises may be the permission check itself, or not. And if a function stops at a
     constraint, it has done nothing: whether that is right shows in whether it works for somebody else.
     """
@@ -453,7 +501,7 @@ def refusal(problem: psycopg.Error, table: str | None = None) -> Attempt:
     if code == "42501":
         return Attempt("database", Result.REFUSED, "refused")
     stopped = about.constraint_name or about.column_name
-    if code.startswith("23") and stopped and table == f"{about.schema_name}.{about.table_name}":
+    if code.startswith("23") and stopped and (table == f"{about.schema_name}.{about.table_name}" or (removing and code == "23503")):
         return Attempt("database", Result.DONE, f"only the constraint {stopped} was in the way")
     return Attempt("database", Result.BLOCKED if code[:2] in NO_ANSWER and table else Result.REFUSED, first_line(problem)[:120])
 
@@ -471,14 +519,16 @@ def code_of(answer: httpx.Response) -> str:
     return code if isinstance(code, str) and len(code) <= 30 else ""
 
 
-def is_constraint(answer: httpx.Response, table: str, constraints: frozenset[str]) -> bool:
+def is_constraint(answer: httpx.Response, table: str, constraints: frozenset[str], *, removing: bool = False) -> bool:
     """The same as in refusal(), out of the words in which the API passes it on."""
     said = str(body_of(answer).get("message"))
     if not code_of(answer).startswith("23"):
         return False
     empty = re.match(r'null value in column "[^"]+" of relation "([^"]+)"', said)
     stopped = re.search(r'constraint "([^"]+)"', said)
-    return empty[1] == table.split(".", 1)[1] if empty else stopped is not None and stopped[1] in constraints
+    if empty:
+        return empty[1] == table.split(".", 1)[1]
+    return stopped is not None and (stopped[1] in constraints or (removing and code_of(answer) == "23503"))
 
 
 def plain(value: Any) -> Any:

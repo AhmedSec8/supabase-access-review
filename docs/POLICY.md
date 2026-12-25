@@ -19,7 +19,7 @@ roles:
   staff: {en: Staff}
 ```
 
-Use the names that your database uses. Besides them there are three words for who may do something:
+Use the names that your database uses, in small or capital letters. If one has a space in it, call it `Super_Admin` here and let `join` say what the database calls it. Besides them there are three words for who may do something:
 
 | | |
 |---|---|
@@ -47,8 +47,23 @@ setup:
 | `leave` | takes it away. Without it nobody is tried who has left |
 | `clean` | removes the company. Only needed if its table is not under `tables` |
 | `forget` | removes what your app makes for a new account by itself, if that keeps the account from being deleted |
+| `account` | what people tell your app when they sign up (`user_metadata`), if it does not accept an account without it: `account: {company_name: "{mark}", role: "{role}"}`. The usual names, such as `full_name` and `username`, are always there |
 
 These run as the owner of the database. Values are passed beside the SQL and never put into it.
+
+If the company of a person stands in their profile, let `join` write it there:
+
+```yaml
+  join: insert into public.profiles (id, company_id, role) values ({person}, {company}, {role}) on conflict (id) do update set company_id = excluded.company_id, role = excluded.role
+  leave: update public.profiles set company_id = null where id = {person} and company_id = {company}
+```
+
+If the role stands in the token, write it to where the token takes it from. People sign in after `join`, so it is in there:
+
+```yaml
+  join: update auth.users set raw_app_meta_data = raw_app_meta_data || jsonb_build_object('role', {role}::text) where id = {person}
+  leave: update auth.users set raw_app_meta_data = raw_app_meta_data - 'role' where id = {person}
+```
 
 In all of the file these places are filled in: `{mark}` is a text that is found nowhere else, `{company}` the id of the company, `{person}` the person it is about, `{role}` their role, `{manager}` the person with that role, and `{public.invoices}` the id of the example of another table, which has to stand above. If its key has several columns, name one: `{public.invoices.number}`.
 
@@ -78,7 +93,7 @@ tables:
 | `read`, `add`, `remove` | who may do it |
 | `add_with` | what a person sends to add a row, if it is not the same as the example. Leave out what only the database may set, and give another value where two rows cannot have the same. Always write it beside `row`, or adding is not tried and the result is "not finished" |
 | `change` | who may change which column. All others are closed. `change: [manager]` means: whatever can be changed at all |
-| `change_to` | a new value for columns that do not accept just anything |
+| `change_to` | the new value for a column, such as a status. Without it the review looks for one that the column accepts |
 | `assistant` | what an assistant may do for somebody who may do it. Nothing, if it is not there |
 
 Adding is tried twice by everybody: in the name of the person in `add_with`, and in one's own. So for the table that says who belongs to a company, write `add_with: {company_id: "{company}", person_id: "{person}", role: manager}`. It shows whether somebody can let themselves in.
@@ -140,15 +155,15 @@ assistant:
       call: [manager, staff]
 ```
 
-With `assistant: {}` the review connects one through the OAuth server of the project (`auth.oauth_server` in the configuration in `supabase/`) and tries its token on tables, functions and files. With `door` and `tools` it also calls the tools of your own MCP server, as an assistant and without a token.
+With `assistant: {}` the review connects one through the OAuth server of the project (`auth.oauth_server` in the configuration in `supabase/`) and tries its token on tables, functions and files. With `door` and `tools` it also calls the tools of your own MCP server, as an assistant and without a token. If nothing answers there, or a tool has another name, it says so and stops before it tries anything.
 
 ## Old sessions
 
 ```yaml
-sessions: {signed_out: ends, disconnected: ends}
+sessions: {signed_out: ends, disconnected: ends, left: ends}
 ```
 
-`ends` means that a token from before has to stop working at once. `expires` accepts that it goes on until it expires, which is how Supabase works by itself, and the report says for how long. Without this part it is `expires` for signing out and `ends` for an assistant.
+`ends` means that a token from before has to stop working at once. `expires` accepts that it goes on until it expires, which is how Supabase works by itself, and the report says for how long. `left` is about somebody who has lost the role: if your app writes the role into the token, the old one is as good as before until it expires. Without this part it is `expires` for signing out and `ends` for the other two.
 
 ## The rest
 

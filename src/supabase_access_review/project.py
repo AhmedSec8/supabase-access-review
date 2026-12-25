@@ -7,12 +7,14 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -25,6 +27,7 @@ import psycopg
 from psycopg import sql
 
 PROTOCOL = "2026-07-28"
+SESSION = "Take the one of the session pooler (port 5432): in the dashboard under Connect, Session pooler"
 BACK = "http://127.0.0.1:3999/access-review"
 
 
@@ -54,13 +57,14 @@ def is_local(url: str) -> bool:
         return False
 
 
-def supabase(folder: Path, *arguments: str, timeout: float = 600) -> subprocess.CompletedProcess[str]:
-    """The Supabase CLI, installed or through npx."""
-    program = shutil.which("supabase")
+def supabase(folder: Path, *arguments: str, timeout: float = 600, version: str = "3") -> subprocess.CompletedProcess[str]:
+    """The Supabase CLI: the one that the project itself brings along, an installed one, or through npx."""
+    own = [shutil.which("supabase", path=str(above / "node_modules" / ".bin")) for above in (folder.resolve(), *folder.resolve().parents)]
+    program = next((one for one in own if one), None) or shutil.which("supabase")
     runner = shutil.which("npx")
     if program is None and runner is None:
         raise ProjectError("The Supabase CLI is needed for this. Install it, or Node.js for npx: https://supabase.com/docs/guides/local-development")
-    command = [program] if program else [str(runner), "--yes", "supabase@3"]
+    command = [program] if program and version == "3" else [str(runner or "npx"), "--yes", f"supabase@{version}"]
     try:
         return subprocess.run([*command, *arguments], cwd=folder, capture_output=True, text=True, encoding="utf-8", timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
@@ -71,12 +75,15 @@ def local_keys(folder: Path) -> Keys:
     """The project that runs on this computer for a folder with a supabase/ directory."""
     if not (folder / "supabase").is_dir():
         raise ProjectError(f"{folder} has no supabase/ directory. Name the folder of your project with --project")
-    done = supabase(folder, "status", "-o", "json", timeout=60)
+    done = supabase(folder, "status", "-o", "json", timeout=120)
+    if "no longer supported" in done.stdout + done.stderr and shutil.which("npx"):  # a config.toml from before version 3
+        done = supabase(folder, "status", "-o", "json", timeout=120, version="2")
     try:
         told = json.loads(done.stdout[done.stdout.index("{") :])
-        return Keys(told["API_URL"], told["ANON_KEY"], told["SERVICE_ROLE_KEY"], told["DB_URL"])
+        return Keys(told["API_URL"], told.get("ANON_KEY") or told["PUBLISHABLE_KEY"], told.get("SERVICE_ROLE_KEY") or told["SECRET_KEY"], told["DB_URL"])
     except (ValueError, KeyError):
-        raise ProjectError(f"No Supabase is running for {folder}. Start it with: supabase start") from None
+        said = re.search(r'"message": ?"([^"]+)"', done.stdout + done.stderr)
+        raise ProjectError(f"No Supabase is running for {folder}. Start it with: supabase start" + (f"\nThe Supabase CLI says: {said[1]}" if said else "")) from None
 
 
 def keys_from_environment() -> Keys | None:
@@ -124,7 +131,8 @@ def why_not_connected(address: str, problem: psycopg.Error) -> str:
         return "The address of the database is not valid. It looks like postgresql://user:password@host:5432/postgres, with special characters in the password written as %40"
     said = " ".join(str(problem).split())
     clean = password and password not in said and (parts.password or "") not in said and "://" not in said
-    return f"The database at {host} does not answer" + (f": {said[:300]}" if clean else "")
+    direct = f". This address works over IPv6 only. {SESSION}" if re.fullmatch(r"db\.\w+\.supabase\.co", host) else ""
+    return f"The database at {host} does not answer" + (f": {said[:300]}" if clean else "") + direct
 
 
 def proof_key() -> tuple[str, str]:
@@ -143,10 +151,18 @@ class Caller:
     role: str | None = None
     token: str | None = field(default=None, repr=False)
     person: str | None = None
+    since: float = field(default_factory=time.monotonic, repr=False, compare=False)
 
     @property
     def claims(self) -> dict[str, Any]:
-        return claims_of(self.token) if self.token else {"role": "anon"}
+        if self.token:
+            return claims_of(self.token)
+        return {"role": "authenticated", "sub": self.person} if self.person else {"role": "anon"}
+
+    @property
+    def is_old(self) -> bool:
+        """Its token has not much time left."""
+        return self.token is not None and time.monotonic() - self.since > 0.7 * (self.claims["exp"] - self.claims["iat"])
 
 
 class Project:
@@ -160,6 +176,8 @@ class Project:
             raise
 
     def connect(self) -> psycopg.Connection[Any]:
+        if ":6543/" in self.keys.database:
+            raise ProjectError(f"SUPABASE_DB_URL is the address of the transaction pooler (port 6543), which gives a new connection every time. {SESSION}")
         try:
             return psycopg.connect(self.keys.database, autocommit=True, connect_timeout=15, application_name="supabase-access-review")
         except psycopg.Error as problem:
@@ -185,11 +203,16 @@ class Project:
             headers["Authorization"] = f"Bearer {key}"
         return self.http.request(method, path, headers=headers, **more)
 
-    def add_person(self, email: str, password: str, marks: dict[str, str]) -> str:
-        """[marks] are told to nobody but the project. They are how an account of a review is known, and not its address."""
-        answer = self.as_owner("POST", "/auth/v1/admin/users", json={"email": email, "password": password, "email_confirm": True, "app_metadata": marks})
+    def add_person(self, email: str, password: str, marks: dict[str, str], says: dict[str, Any]) -> str:
+        """
+        [marks] are told to nobody but the project. They are how an account of a review is known, and not its address. [says] is
+        what the person tells at sign-up, such as a name, because many apps make a profile of it.
+        """
+        body = {"email": email, "password": password, "email_confirm": True, "app_metadata": marks, "user_metadata": says}
+        answer = self.as_owner("POST", "/auth/v1/admin/users", json=body)
         if answer.status_code >= 300:
-            raise ProjectError(f"No account could be added for the review: {told(answer)}")
+            wants = ". The app does something of its own for a new account. Write what it wants to know under setup.account" if answer.status_code >= 500 else ""
+            raise ProjectError(f"No account could be added for the review: {told(answer)}{wants}")
         person: str = answer.json()["id"]
         return person
 
@@ -202,11 +225,25 @@ class Project:
         return self.as_owner("DELETE", f"/auth/v1/admin/users/{person}").status_code < 300
 
     def sign_in(self, email: str, password: str) -> str:
-        answer = self.http.post("/auth/v1/token?grant_type=password", headers={"apikey": self.keys.publishable}, json={"email": email, "password": password})
+        """With the password, or with a link as in an e-mail where the app has no passwords or asks for a captcha first."""
+        answer = self._calmly("/auth/v1/token?grant_type=password", {"email": email, "password": password})
         if answer.status_code >= 300:
-            raise ProjectError(f"The review cannot sign in with a password: {told(answer)}. It needs sign-in by e-mail and password to be on")
-        token: str = answer.json()["access_token"]
-        return token
+            link = self.as_owner("POST", "/auth/v1/admin/generate_link", json={"type": "magiclink", "email": email})
+            if link.status_code < 300:
+                opened = self._calmly("/auth/v1/verify", {"type": "magiclink", "token_hash": link.json()["hashed_token"]})
+                if opened.status_code < 300 and opened.json().get("access_token"):
+                    return str(opened.json()["access_token"])
+            raise ProjectError(f"The review cannot sign in as one of its people: {told(answer)}")
+        return str(answer.json()["access_token"])
+
+    def _calmly(self, path: str, body: dict[str, str]) -> httpx.Response:
+        """A project lets nobody sign in too often. Then it helps to wait."""
+        for wait in (2, 5, 15, 30, 0):
+            answer = self.http.post(path, headers={"apikey": self.keys.publishable}, json=body)
+            if answer.status_code != 429 or not wait:
+                break
+            time.sleep(wait)
+        return answer
 
     # Assistants, through the project's own OAuth server ---------------------------------------------------------------
 

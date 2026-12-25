@@ -131,6 +131,7 @@ assistant:
 
 sessions:
   heading: Old sessions
+  left: After losing the role
   signed_out: After signing out
   disconnected: After disconnecting an assistant
   closed: "The old token opens nothing any more. ({tried} things tried)"

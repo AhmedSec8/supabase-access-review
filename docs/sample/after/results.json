@@ -1,8 +1,8 @@
 {
  "format": 1,
- "id": "review-20261225-193647",
- "started_at": "2026-12-25T19:36:47+03:00",
- "seconds": 12.2,
+ "id": "review-20261225-204153",
+ "started_at": "2026-12-25T20:41:53+03:00",
+ "seconds": 12.0,
  "tool": "0.1.0",
  "target": "http://127.0.0.1:54321",
  "local": true,
@@ -27,6 +27,7 @@
    }
   },
   "setup": {
+   "account": {},
    "company": "insert into public.companies (name) values ({mark}) returning id",
    "join": "insert into public.members (company_id, person_id, name, role) values ({company}, {person}, {mark}, {role})",
    "leave": "delete from public.members where company_id = {company} and person_id = {person}"
@@ -304,7 +305,8 @@
   },
   "sessions": {
    "signed_out": "ends",
-   "disconnected": "ends"
+   "disconnected": "ends",
+   "left": "ends"
   },
   "leave_out": {}
  },

@@ -154,12 +154,15 @@ class Review:
             self.say("Adding people of its own" if self.policy.single_people else "Adding two companies of its own")
             self.stage.prepare()
             self.check_sessions()
+            self.tries.check_door()
             cells = self.cells()
             findings = self.findings(cells)
             self.say("Looking for what is open and not in the table")
+            self.stage.keep_alive()
             unlisted = self.unlisted()
             findings += [one for one in map(finding_of_open, unlisted) if one]
             rules = self.rules(cells) if self.strength else None
+            self.stage.keep_alive()
             self.check_sessions()
             sessions = self.old_tokens(cells)
         finally:
@@ -203,6 +206,7 @@ class Review:
         for number, task in enumerate(todo, start=1):
             if number % 10 == 1:
                 self.say(f"Trying {number} to {min(number + 9, len(todo))} of {len(todo)} things as {len(everybody)} callers")
+            self.stage.keep_alive()
             row = [self.cell(task, caller) for caller in everybody if suits(self.policy, task, caller)]
             if row and row[0].why == "not_given":
                 found += row
@@ -424,13 +428,13 @@ class Review:
         assistant = self.stage.callers.get(f"assistant_{first}")
         self.say("Trying old tokens")
         found = []
-        both: list[tuple[Old, Caller | None]] = [("signed_out", person), ("disconnected", assistant)]
-        for what, model in both:
+        all_of_them: list[tuple[Old, Caller | None]] = [("left", person if self.stage.before_leaving else None), ("signed_out", person), ("disconnected", assistant)]
+        for what, model in all_of_them:
             if model is None or (self.stage.assistant is None and what == "disconnected"):
                 continue
             good = [cell for cell in cells if cell.caller == model.id and cell.action == "read" and cell.expected and cell.verdict is Verdict.OK]
             things = [Task(cell.kind, cell.thing, cell.action) for cell in good]
-            old = self.stage.callers.get(what)
+            old = self.stage.before_leaving if what == "left" else self.stage.callers.get(what)
             if old is None and what == "signed_out":
                 old = self.stage.again(person, what)
                 self.project.sign_out(old)
@@ -465,7 +469,8 @@ class Review:
             if table in listed or not (anon or account):
                 continue
             query = sql.SQL("select from {} limit 1").format(name(table))
-            seen = [who for who, sees in (("stranger", anon_sees), ("newcomer", account_sees)) if sees and self._sees(self.stage.callers[who], query)]
+            callers = [self.stage.callers[who] for who, sees in (("stranger", anon_sees), ("newcomer", account_sees)) if sees]
+            seen = [caller.id for caller in callers if self._sees(caller, query) and not self._only_their_own(caller, table)]
             readable = [who for who, one in (("stranger", anon), ("newcomer", account)) if one]
             found.append(Open(kind="view" if view else "table", thing=table, seen_by=seen, readable=readable, unprotected=unprotected, view=view))
         functions = db.execute(
@@ -486,15 +491,24 @@ class Review:
                 one.reason = reason.model_dump(exclude_none=True)
         return found
 
-    def _sees(self, caller: Caller, query: sql.SQL | sql.Composed) -> bool:
+    def _sees(self, caller: Caller, query: sql.SQL | sql.Composed, *, if_unsure: bool = False) -> bool:
+        db = self.project.db
         with self.stage.tried():
             self.stage.speak_as(caller)
-            self.project.db.execute(sql.SQL("set local role {}").format(sql.Identifier(str(caller.claims.get("role", "anon")))))
+            db.execute(sql.SQL("set local role {}").format(sql.Identifier(str(caller.claims.get("role", "anon")))))
             try:
-                with self.project.db.transaction():
-                    return self.project.db.execute(query).rowcount > 0
+                with db.transaction():
+                    return db.execute(query).rowcount > 0
             except psycopg.Error:
-                return False
+                return if_unsure
+
+    def _only_their_own(self, caller: Caller, table: str) -> bool:
+        """Whether everything they see is about themselves, such as their own profile. That needs nobody's decision."""
+        if caller.person is None:
+            return False
+        about = [caller.person, self.stage.address(caller.id)]
+        others = sql.SQL("select from {} t where not (t::text like any ({})) limit 1").format(name(table), sql.Literal([f"%{one}%" for one in about]))
+        return self._sees(caller, others, if_unsure=True) is False
 
 
 def cause_of_view(view: str) -> Cause:

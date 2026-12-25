@@ -333,6 +333,20 @@ def test_a_draft_says_what_works_today(desk: Project, tmp_path: Path) -> None:
     assert result.unclear == []
 
 
+@pytest.mark.parametrize(
+    ("change", "told"),
+    [
+        ({"door": "/functions/v1/nowhere"}, r"nothing answers at /functions/v1/nowhere"),
+        ({"tools": {"make_coffee": {"call": ["manager"]}}}, r"make_coffee: there is no such tool\. There is: "),
+    ],
+)
+def test_a_wrong_door_does_not_look_like_a_refusal(desk: Project, policy: Policy, change: dict[str, object], told: str) -> None:
+    whole = policy.model_dump(by_alias=True, exclude_none=True)
+    whole["assistant"] |= change
+    with pytest.raises(ProjectError, match=told):
+        Review(desk, Policy.model_validate(whole), "0" * 64, strength=False).run()
+
+
 def test_nothing_is_left_after_a_problem(desk: Project, policy: Policy) -> None:
     counted = desk.db.execute(COUNTED).fetchone()
     broken = policy.tables["public.invoices"].model_copy(update={"example": {"company_id": "{company}", "number": -5, "customer": "x", "amount_cents": 1}})

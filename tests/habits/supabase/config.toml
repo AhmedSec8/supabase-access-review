@@ -1,0 +1,19 @@
+# An empty project. The tests put one app after the other into it, each written with other habits.
+project_id = "habits"
+
+[api]
+schemas = ["public"]
+
+[auth]
+site_url = "http://127.0.0.1:3000"
+
+[auth.email]
+# Nobody can sign in with a password, as in an app that only has Google. The review has to get in all the same.
+enable_signup = false
+
+[auth.hook.custom_access_token]
+enabled = true
+uri = "pg-functions://postgres/hooks/token"
+
+[db]
+major_version = 17

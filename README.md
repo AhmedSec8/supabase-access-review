@@ -32,7 +32,7 @@ If you use it more often, install it: `uv tool install https://github.com/AhmedS
 
 Start your project with `supabase start`, in the folder that has the `supabase/` directory. Then:
 
-**1. Let it write a first table of permissions.** It reads how companies, roles and tables belong together, tries everything, and writes down what works today. What it could not do by itself is listed at the end of the file.
+**1. Let it write a first table of permissions.** It reads how companies, roles and tables belong together, tries everything, and writes down what works today. What it could not do by itself is listed at the end of the file. It copes with many ways of building an app: roles in a table of their own, in the profile, in the token or as `is_admin`, companies or none, keys that nobody has told the database about. [Ten small apps, each with other habits](tests/habits), are part of the tests.
 
 ```sh
 supabase-access-review draft --title "My app"
@@ -81,7 +81,7 @@ After a repair, run the same command again. The report then also says what has b
 
 ## On an app that somebody else wrote
 
-[Basejump](https://github.com/usebasejump/basejump) is an open source base for apps with teams on Supabase. The review ran on it with a table of permissions written from its documentation: 480 checks, all as documented, and all 17 of its protections were noticed when they were taken away. [The file and how to repeat it](examples/basejump). The same run is part of the tests on every push.
+[Basejump](https://github.com/usebasejump/basejump) is an open source base for apps with teams on Supabase. The review ran on it with a table of permissions written from its documentation: 480 checks, all as documented, and all 17 of its protections were noticed when they were taken away. [The file and how to repeat it](examples/basejump). The same run is part of the tests on every push. The first table of permissions for it also comes out of `draft` without help.
 
 ## In a pipeline
 
@@ -102,6 +102,8 @@ jobs:
           policy: access.yaml
 ```
 
+If your `config.toml` is from before version 3 of the Supabase CLI, add `cli: 2.122.1`.
+
 The exit code is 0 if nothing is in the way, 1 if something has to be repaired, 3 if something could not be decided and 2 if the review could not run.
 
 ## A project that is not on your computer
@@ -116,6 +118,8 @@ supabase-access-review review
 ```yaml
 authorization: {en: "Allowed by the owner of the app, 3 January 2027, for the staging project"}
 ```
+
+The address of the database is in the dashboard under Connect. Take the one of the **session pooler**, which works everywhere. The people of the review get in with a password, or with a link if your app has none.
 
 The review adds accounts named `review-…@example.com` and one or two companies, works on these alone and removes them at the end. The secret key and the database login are needed for that, and are never written into a report. No rule is touched there and no table is locked, unless you add `--strength`. The tests run on a local Supabase, which uses the same parts as the hosted one. A run on a hosted project is not part of them.
 

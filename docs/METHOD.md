@@ -17,9 +17,9 @@ An account of the review is known by a mark that only the project sees, and not 
 
 ## When a refusal counts
 
-A refusal can mean that somebody may not, or that the attempt was wrong. So a refusal only counts if the same attempt works for somebody permitted, or for the owner of the database. Otherwise the report says "not decided". The same holds if something other than a permission was in the way, such as a value that has to be unique. Rules are checked before constraints, so a constraint of the same table that is named in the answer proves that the rules had let it through. If the API does not answer at all, a refusal by the database is not enough either.
+A refusal can mean that somebody may not, or that the attempt was wrong. So a refusal only counts if the same attempt works for somebody permitted, or for the owner of the database. Otherwise the report says "not decided". The same holds if something other than a permission was in the way, such as a value that has to be unique. Rules are checked before constraints, so a constraint of the same table that is named in the answer proves that the rules had let it through. So does a key of another table that keeps a row from being removed. If the API does not answer at all, a refusal by the database is not enough either.
 
-Before and after, every token is shown to the project. If one does not work, the review stops, because everything would be refused then.
+Before and after, every token is shown to the project. If one does not work, the review stops, because everything would be refused then. In a long review, people sign in again before their token expires.
 
 ## Which rule is to blame
 
@@ -52,6 +52,8 @@ Something permitted that does not work is high as well: people cannot do their w
 - What an assistant says or whether text in a document can mislead it. The review checks what its token can do. That is the limit that holds even if it is misled.
 - What a function does in tables that are not in the file. It is put back and removed, and does not count as something that was done.
 - Conditions on the content, such as "only as long as the invoice is a draft". The example is one row in one state. For another state, add a second review with another example.
+- Apps whose people do not sign in with Supabase Auth, but with Clerk, Auth0 or Firebase. The review cannot make accounts there.
+- Apps in which nothing opens without a second factor. The people of the review have none, so everything would look too closed.
 - Views are only read, also if one could write through them.
 - The number of a row itself, such as `id`, is not tried to be changed. Keys that point to a person or another table are.
 
