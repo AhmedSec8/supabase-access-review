@@ -281,7 +281,8 @@ def measured(stage: Stage, name: str, table: Table) -> Table:
     offered = name.split(".", 1)[0] in stage.policy.schemas
 
     def works(tries: Tries, caller: Caller, task: Task) -> bool:
-        attempt = tries.api(caller, task) if offered else tries.database(caller, task)
+        by_key = task.column in stage.shapes[name].key  # as in a review, a key is only changed where that is rolled back
+        attempt = tries.api(caller, task) if offered and not by_key else tries.database(caller, task)
         return (tries.database(caller, task) if attempt.result is Tried.BLOCKED else attempt).result is Tried.DONE
 
     can: dict[tuple[str, str], list[str]] = {}

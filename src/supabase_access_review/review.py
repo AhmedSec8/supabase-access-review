@@ -212,7 +212,8 @@ class Review:
                 found += row
                 continue
             works = any(cell.expected and Tried.DONE in [one.result for one in (cell.api, cell.database) if one] for cell in row)
-            makes_sense = works or (task.kind != "tool" and self.tries.database(None, task).result is Tried.DONE)
+            owner = None if works or task.kind == "tool" else self.tries.database(None, task)
+            makes_sense = works or (owner is not None and (owner.result is Tried.DONE or owner.kept))
             for cell in row:
                 judge(cell, makes_sense)
             found += row

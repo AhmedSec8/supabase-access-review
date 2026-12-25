@@ -31,7 +31,7 @@ tables:
     # A second personal team for oneself. A team for others is made with public.create_account.
     add: []
     add_with: {name: "{mark}", personal_account: true, primary_owner_user_id: "{person}"}
-    change: {name: [owner], slug: [owner], public_metadata: [owner], private_metadata: [owner], updated_at: [owner], created_at: [owner], updated_by: [owner], created_by: [owner]}
+    change: {name: [owner], slug: [owner], public_metadata: [owner], private_metadata: [owner], updated_at: [owner]}
 
   basejump.account_user:
     title: {en: Members, ar: أعضاء الفريق}

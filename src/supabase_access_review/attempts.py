@@ -53,6 +53,8 @@ class Attempt:
     """The value that is there already was written again, because the review knows no other. A trigger may still guard it."""
     changed: bool = False
     """Something of the review was different afterwards, and was put back."""
+    kept: bool = False
+    """It got as far as the row, and a trigger has silently kept the old value."""
 
 
 @dataclass(frozen=True)
@@ -217,7 +219,7 @@ class Tries:
             return Attempt("api", Result.DONE, said, changed=changed)
         rows = answer.headers.get("content-range", "").rpartition("/")[2]
         if good and kept:
-            return Attempt("api", Result.NOTHING, said + ", the value stayed as it was")
+            return Attempt("api", Result.NOTHING, said + ", the value stayed as it was", kept=True)
         if good and not changed and rows.isdigit() and int(rows) > 0:
             return Attempt("api", Result.DONE, said)
         if good:
@@ -369,7 +371,7 @@ class Tries:
                 db.execute("reset role")
                 there = db.execute(sql.SQL("select to_jsonb(t)::text from {} t where {}").format(name(table), where(self.stage.one.rows[table]))).fetchone()
                 if self._kept_its_value(table, column, there[0] if there else None):
-                    return Attempt("database", Result.NOTHING, "the value stayed as it was")
+                    return Attempt("database", Result.NOTHING, "the value stayed as it was", kept=True)
             if marks is None and not by_rows and not (removing and count <= 0):
                 return Attempt("database", Result.DONE if count > 0 else Result.NOTHING, f"{max(count, 0)} rows")
             db.execute("reset role")
