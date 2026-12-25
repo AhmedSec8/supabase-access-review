@@ -77,7 +77,7 @@ class Rows:
         self.shapes = {table: shapes[table] for table in self.listed}
         self._add_what_hangs_on_them(db)
         self.start: State = {}
-        self._asks: dict[bool, sql.Composed] = {}
+        self._asks: dict[bool, bytes] = {}
 
     def _add_what_hangs_on_them(self, db: psycopg.Connection[Any]) -> None:
         """Tables that point to one in the file or to an account. The app writes there by itself, and removing a row reaches them."""
@@ -122,39 +122,81 @@ class Rows:
 
     # Which rows are ours ---------------------------------------------------------------------------------------------------------
 
-    def _ours(self, table: str, signs: Signs, *, before: bool | None, way: tuple[str, ...] = ()) -> sql.Composable:
+    def _in_order(self) -> list[str]:
+        """Tables that others point to come first, as far as they do not point to each other in a circle."""
+        above: dict[str, list[str]] = {}
+        for parent, found in self.links.items():
+            for link in found:
+                above.setdefault(link.table, []).append(parent)
+        order: list[str] = []
+        begun: set[str] = set()
+
+        def add(table: str) -> None:
+            if table in begun or table not in self.shapes:
+                return
+            begun.add(table)
+            for parent in above.get(table, []):
+                add(parent)
+            order.append(table)
+
+        for table in self.shapes:
+            add(table)
+        return order
+
+    def _ours(self, signs: Signs, *, remembered: bool = True) -> sql.Composed:
         """
-        By its signs, or because it hangs on a row that is ours. With [before] only those that were there already, or only those
-        that were not. None where nobody knows, because an earlier review has ended without cleaning up.
+        All rows of the review, as one list for each table that can be used below: ours_0, ours_1, ... A row is in it by its signs,
+        or because it hangs on one that is in the list of another table and is new. In each stand the columns that others point to,
+        the key and the whole row as text, and whether it was there before. Nobody knows that ([remembered]) after an earlier
+        review that has ended without cleaning up.
         """
-        tests = signs(table)
-        if len(way) < 4:
+        lists, done = [], set()
+        for table in self._in_order():
+            tests = signs(table)
+            itself = None
+            wanted = {*self.shapes[table].key, *(column for link in self.links.get(table, []) for column in link.points_to)}
             for parent, found in self.links.items():
                 for link in found:
-                    if link.table == table and parent in self.shapes and parent != table and parent not in way:
-                        above = self._ours(parent, signs, before=None if before is None else False, way=(*way, table))
-                        tests.append(sql.SQL("({}) in (select {} from {} t where {})").format(columns_of(link.columns), columns_of(link.points_to), name(parent), above))
-        some = sql.SQL("({})").format(sql.SQL(" or ").join(tests)) if tests else sql.SQL("false")
-        for link in self.links.get(table, []):
-            if link.table == table and len(link.columns) == 1:  # an answer to an answer to a comment
+                    if link.table != table or parent not in self.shapes:
+                        continue
+                    if parent == table:
+                        itself = link if len(link.columns) == 1 else itself
+                    elif parent in done:
+                        above = sql.SQL("select {} from {} t where not t.review_before").format(columns_of(link.points_to), self._list(parent))
+                        tests.append(sql.SQL("({}) in ({})").format(columns_of(link.columns), above))
+                    elif own := signs(parent):  # they point to each other
+                        above = sql.SQL("select {} from {} t where {}").format(columns_of(link.points_to), name(parent), sql.SQL(" or ").join(own))
+                        tests.append(sql.SQL("({}) in ({})").format(columns_of(link.columns), above))
+            some = sql.SQL("({})").format(sql.SQL(" or ").join(tests)) if tests else sql.SQL("false")
+            if itself:  # an answer to an answer to a comment
                 some = sql.SQL(
                     "({some} or t.{mine} in (with recursive up(k) as (select t.{key} from {table} t where {some} "
                     "union select t.{key} from {table} t join up on t.{mine} = up.k) select k from up))"
-                ).format(some=some, mine=sql.Identifier(link.columns[0]), key=sql.Identifier(link.points_to[0]), table=name(table))
-        if before is None:
-            return some
-        return sql.SQL("({} and {}{})").format(some, sql.SQL("" if before else "not "), self._was_there(table))
+                ).format(some=some, mine=sql.Identifier(itself.columns[0]), key=sql.Identifier(itself.points_to[0]), table=name(table))
+            lists.append(
+                sql.SQL("{} as materialized (select {}, {} as review_key, to_jsonb(t)::text as review_row, {} as review_before from {} t where {})").format(
+                    self._list(table),
+                    columns_of(sorted(wanted)),
+                    key_text(self.shapes[table].key),
+                    self._was_there(table) if remembered else sql.SQL("false"),
+                    name(table),
+                    some,
+                )
+            )
+            done.add(table)
+        return sql.SQL("with ") + sql.SQL(", ").join(lists)
+
+    def _list(self, table: str) -> sql.Identifier:
+        return sql.Identifier(f"ours_{list(self.shapes).index(table)}")
 
     def _ask(self, db: psycopg.Connection[Any], *, before: bool) -> State:
         """All tables in one question."""
-        if before not in self._asks:
+        if before not in self._asks and self.shapes:
             parts = [
-                sql.SQL("select {}, {}, to_jsonb(t)::text from {} t where {}").format(
-                    sql.Literal(table), key_text(form.key), name(table), self._ours(table, self.signs, before=before)
-                )
-                for table, form in self.shapes.items()
+                sql.SQL("select {}, review_key, review_row from {} where {} review_before").format(sql.Literal(table), self._list(table), sql.SQL("" if before else "not"))
+                for table in self.shapes
             ]
-            self._asks[before] = sql.SQL(" union all ").join(parts)
+            self._asks[before] = (self._ours(self.signs) + sql.SQL(" ") + sql.SQL(" union all ").join(parts)).as_bytes(db)
         found: State = {table: {} for table in self.shapes}
         for table, key, row in db.execute(self._asks[before]).fetchall() if self.shapes else []:
             found[table][key] = row
@@ -192,8 +234,10 @@ class Rows:
             raise ProjectError("The rows of the review could not be put back after an attempt. The project is no longer as it was at the start")
 
     def _drop(self, db: psycopg.Connection[Any], table: str, keys: Iterable[str]) -> None:
-        if wanted := list(keys):
-            db.execute(sql.SQL("delete from {} t where {} = any (%s)").format(name(table), key_text(self.shapes[table].key)), [wanted])
+        columns, wanted = self.shapes[table].key, list(keys)
+        for some in (wanted[start : start + 100] for start in range(0, len(wanted), 100)):
+            rows = [one_row(dict(zip(columns, json.loads(key, parse_int=str, parse_float=str), strict=True))) for key in some]
+            db.execute(sql.SQL("delete from {} t where {}").format(name(table), sql.SQL(" or ").join(rows)))
 
     def remove(self, db: psycopg.Connection[Any]) -> list[str]:
         """Everything of this review. Says what is still there."""
@@ -211,14 +255,14 @@ class Rows:
 
     def _let_go(self, db: psycopg.Connection[Any]) -> None:
         """Rows of others that point to one of ours and may be empty there: what the database itself would do."""
+        ours = self._ours(self.signs) if self.shapes else sql.SQL("")
         for parent, found in self.links.items():
             for link in found:
                 if link.when_removed != "n" or link.table not in self.shapes or parent not in self.shapes:
                     continue
-                ours = self._ours(parent, self.signs, before=False)
                 parts = sql.SQL(", ").join(sql.SQL("{} = null").format(sql.Identifier(column)) for column in link.columns)
-                query = sql.SQL("update {} t set {} where ({}) in (select {} from {} t where {}) and {}")
-                query_of_link = query.format(name(link.table), parts, columns_of(link.columns), columns_of(link.points_to), name(parent), ours, self._was_there(link.table))
+                query = sql.SQL("{} update {} t set {} where ({}) in (select {} from {} t where not t.review_before) and {}")
+                query_of_link = query.format(ours, name(link.table), parts, columns_of(link.columns), columns_of(link.points_to), self._list(parent), self._was_there(link.table))
                 try:
                     with db.transaction():
                         db.execute("set local session_replication_role = replica")
@@ -228,10 +272,14 @@ class Rows:
 
     def remove_earlier(self, db: psycopg.Connection[Any], signs: Signs) -> None:
         """What carries the mark of a review that was killed, and what hangs on it. What was only given to its accounts is left to the app."""
-        for table in reversed(list(self.shapes)):
+        if not self.shapes:
+            return
+        ours = self._ours(signs, remembered=False)
+        for table in reversed(self._in_order()):
+            key = self.shapes[table].key
             with db.transaction():
                 db.execute("set local session_replication_role = replica")
-                db.execute(sql.SQL("delete from {} t where {}").format(name(table), self._ours(table, signs, before=None)))
+                db.execute(sql.SQL("{} delete from {} t where ({}) in (select {} from {} t)").format(ours, name(table), columns_of(key), columns_of(key), self._list(table)))
 
     def traces(self, db: psycopg.Connection[Any], words: list[str], *, everywhere: bool) -> list[str]:
         """Looks through the tables of the app for anything of the review that no key leads to."""
@@ -316,8 +364,19 @@ def columns_of(columns: Iterable[str]) -> sql.Composable:
     return sql.SQL(", ").join(sql.SQL("t.{}").format(sql.Identifier(column)) for column in columns)
 
 
-def among(column: str, values: Iterable[str]) -> sql.Composed:
-    return sql.SQL("t.{}::text in ({})").format(sql.Identifier(column), sql.SQL(", ").join(map(sql.Literal, values)))
+def among(column: str, values: Iterable[str], kind: str = "") -> sql.Composed:
+    """Compared as what it is, where that is possible. In a table with a million rows, making a text of each takes ten times as long."""
+    wanted = list(dict.fromkeys(values))
+    as_it_is = kind.startswith(("text", "character")) and not kind.endswith("[]")
+    as_it_is |= kind == "uuid" and all(re.fullmatch("[0-9a-f-]{36}", one) for one in wanted)
+    if digits := {"bigint": 18, "integer": 9, "smallint": 4}.get(kind):
+        as_it_is = all(re.fullmatch(rf"-?\d{{1,{digits}}}", one) for one in wanted)
+    return sql.SQL("t.{}{} in ({})").format(sql.Identifier(column), sql.SQL("" if as_it_is else "::text"), sql.SQL(", ").join(map(sql.Literal, wanted)))
+
+
+def one_row(key: dict[str, Any]) -> sql.Composed:
+    """The same row by its key. The values are given as text, so that the database reads them as the type of the column."""
+    return sql.SQL("({})").format(sql.SQL(" and ").join(sql.SQL("t.{} = {}").format(sql.Identifier(column), sql.Literal(str(value))) for column, value in key.items()))
 
 
 def where(key: dict[str, Any]) -> sql.Composable:

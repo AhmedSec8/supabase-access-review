@@ -15,6 +15,8 @@ Before the review adds anything, it notes the keys of all rows in the tables it 
 
 An account of the review is known by a mark that only the project sees, and not by its address.
 
+The own rows are looked for after every attempt, so large tables take time: about 12 seconds for the invoice desk, and 75 seconds with half a million invoices of others beside it.
+
 ## When a refusal counts
 
 A refusal can mean that somebody may not, or that the attempt was wrong. So a refusal only counts if the same attempt works for somebody permitted, or for the owner of the database. Otherwise the report says "not decided". The same holds if something other than a permission was in the way, such as a value that has to be unique. Rules are checked before constraints, so a constraint of the same table that is named in the answer proves that the rules had let it through. So does a key of another table that keeps a row from being removed. If the API does not answer at all, a refusal by the database is not enough either.

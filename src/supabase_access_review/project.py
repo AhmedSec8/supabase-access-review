@@ -237,11 +237,13 @@ class Project:
         return str(answer.json()["access_token"])
 
     def _calmly(self, path: str, body: dict[str, str]) -> httpx.Response:
-        """A project lets nobody sign in too often. Then it helps to wait."""
-        for wait in (2, 5, 15, 30, 0):
+        """A project lets nobody sign in too often, usually 30 times in five minutes. Then it helps to wait."""
+        for wait in (2, 5, 15, 30, 60, 90, 120, 0):
             answer = self.http.post(path, headers={"apikey": self.keys.publishable}, json=body)
             if answer.status_code != 429 or not wait:
                 break
+            if wait == 15:
+                warn("The project limits how often people may sign in. Waiting until it lets the review in, which can take five minutes")
             time.sleep(wait)
         return answer
 

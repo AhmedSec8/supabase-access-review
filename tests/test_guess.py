@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 
@@ -84,6 +85,22 @@ def test_the_wrong_address_of_a_hosted_project() -> None:
     told = why_not_connected("postgresql://postgres:secret@db.abcdefgh.supabase.co:5432/postgres", psycopg.OperationalError("Network is unreachable"))
     assert "IPv6" in told
     assert "Session pooler" in told
+
+
+def test_a_project_that_limits_how_often_people_sign_in(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    waited: list[float] = []
+    monkeypatch.setattr("time.sleep", waited.append)
+    busy = [429] * 4
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(busy.pop()) if busy else httpx.Response(200, json={"access_token": "token"})
+
+    project = Project.__new__(Project)
+    project.keys = Keys("http://127.0.0.1:1", "a", "b", "")
+    project.http = httpx.Client(base_url=project.keys.url, transport=httpx.MockTransport(answer))
+    assert project.sign_in("a@example.com", "x") == "token"
+    assert waited == [2, 5, 15, 30]
+    assert "five minutes" in capsys.readouterr().err
 
 
 def test_a_configuration_from_before_version_3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

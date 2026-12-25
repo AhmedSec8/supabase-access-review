@@ -25,7 +25,7 @@ from psycopg import sql
 
 from .policy import PLACE, Policy, Table, has_place
 from .project import Caller, Project, ProjectError, name, told
-from .rows import USER_LIKE, Rows, State, adapted, among, key_text, shape, values_of
+from .rows import USER_LIKE, Rows, State, adapted, among, key_text, one_row, shape, values_of
 
 LOCK = "hashtext('supabase-access-review')"
 UNIQUE = ("mark", "person", "company")
@@ -333,20 +333,21 @@ class Stage:
         How to know a row of this review by itself: an example, something of its companies or of its people, or a value that nobody
         else has, so that a row that somebody adds is found again.
         """
-        tests: list[sql.Composable] = [among(column, self.accounts) for column in self.rows.shapes[table].people if self.accounts]
+        kinds = {column.name: column.type for column in self.rows.shapes[table].columns}
+        tests: list[sql.Composable] = [among(column, self.accounts, kinds[column]) for column in self.rows.shapes[table].people if self.accounts]
         rules = self.policy.tables.get(table)
         if rules is None or not self.companies:
             return tests
-        tests += [sql.SQL("{} = {}").format(key_text(self.shapes[table].key), sql.Literal(company.keys[table])) for company in self.companies if table in company.keys]
+        tests += [one_row(company.rows[table]) for company in self.companies if table in company.keys]
         companies = [str(company.id) for company in self.companies if company.id is not None]
         if rules.company and companies:
-            tests.append(among(rules.company, companies))
-        tests += [among(column, [company.mark for company in self.companies]) for column in sorted(self.marked.get(table, ()))]
+            tests.append(among(rules.company, companies, kinds[rules.company]))
+        tests += [among(column, [company.mark for company in self.companies], kinds[column]) for column in sorted(self.marked.get(table, ()))]
         for column, value in (rules.add_with or rules.example or {}).items():
             if has_place(value) and set(re.findall(PLACE, value)) <= {*UNIQUE, *self.policy.roles}:
                 filled = str(self.new_row(table, {column: value})[column])
                 if filled != "None":
-                    tests.append(among(column, self.accounts if filled in self.accounts else [filled]))
+                    tests.append(among(column, self.accounts if filled in self.accounts else [filled], kinds[column]))
         return tests
 
     def concerns(self, now: State, caller: Caller | None, *, own_is_fine: bool) -> bool:
@@ -472,9 +473,10 @@ class Stage:
         def signs(table: str) -> list[sql.Composable]:
             texts = [column.name for column in self.rows.shapes[table].columns if column.type.startswith(("text", "character"))]
             rules = self.policy.tables.get(table)
-            tests: list[sql.Composable] = [among(column, marks) for column in texts]
-            tests += [among(column, [person for person, _ in earlier]) for column in self.rows.shapes[table].people if USER_LIKE.search(column)]
-            return [*tests, among(rules.company, companies)] if rules and rules.company and companies else tests
+            kinds = {column.name: column.type for column in self.rows.shapes[table].columns}
+            tests: list[sql.Composable] = [among(column, marks, "text") for column in texts]
+            tests += [among(column, [person for person, _ in earlier], kinds[column]) for column in self.rows.shapes[table].people if USER_LIKE.search(column)]
+            return [*tests, among(rules.company, companies, kinds[rules.company])] if rules and rules.company and companies else tests
 
         for bucket, path in db.execute("select bucket_id, name from storage.objects where name ~ %s", [f"review-({'|'.join(runs)})-"]).fetchall():
             self._remove(f"the file {path} in {bucket}", partial(self.remove_file, bucket, path))

@@ -81,6 +81,12 @@ APPS: dict[str, dict[str, Any]] = {
         "public.pages": {"read": ["anyone"], "add": ["Super_Admin"]},
         "public.revisions": {"read": ["Super_Admin", "Writer"], "remove": []},
     },
+    "circle": {  # teams point to people and people to teams, and a name from the sign-up is needed
+        "roles": ["coach", "captain", "player"],
+        "public.teams": {"read": ["coach", "captain", "player"], "change": []},
+        "public.matches": {"read": ["coach", "captain", "player"], "add": ["coach"], "remove": ["coach"]},
+        "public.goals": {"add": ["coach", "captain"], "remove": []},
+    },
     "claims": {  # only the token says to which company somebody belongs
         "roles": ["member"],
         "public.documents": {"read": ["member"], "remove": ["member"]},
