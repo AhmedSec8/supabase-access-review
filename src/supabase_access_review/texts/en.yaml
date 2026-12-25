@@ -182,7 +182,7 @@ checked:
     - Server functions of the app, unless they are named in the table, and live updates (Realtime).
     - Payments, passwords, e-mails and the limits against misuse.
     - What an assistant says. It was checked what it can do, not whether it understands people.
-  left_behind: "The review could not remove these after itself:"
+  left_behind: "This is not as it was before the review:"
 
 facts:
   heading: About this review

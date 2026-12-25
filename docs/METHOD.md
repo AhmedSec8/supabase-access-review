@@ -7,11 +7,15 @@ For every table, column, view, function, bucket and tool, each kind of person tr
 1. **Over the API**, with the public key and the person's own token, exactly like the app or anybody who copies the token out of the browser.
 2. **In the database**, in the role and with the claims of the same token, and always rolled back. This also tries to change or remove without naming a row, which the API does not permit and which is held by other rules. A rule that is there only for this attempt keeps all rows but the example out of it.
 
-An answer is not believed. After each attempt the rows of the review are read by the owner of the database and compared. Whatever was changed is put back before the next attempt, with everything that hangs on it, also in tables that are not in the file. Work of the other company in its own rows is no finding, and with `self` neither are rows of one's own. So a request that is answered with an error and still changed something is found, and one that is answered with "204 No Content" and did nothing is not a finding.
+An answer is not believed. After each attempt the rows of the review are read by the owner of the database and compared. Whatever was changed is put back before the next attempt, with everything that hangs on it, also in tables that are not in the file. Work of the other company in its own rows is no finding, and with `self` neither are rows of one's own. So a request that is answered with an error and still changed something is found, and one that is answered with "204 No Content" and did nothing is not a finding. The same holds for a trigger that refuses nothing and silently keeps the old value.
 
 ## Data that was there before
 
-Before the review adds anything, it notes the keys of all rows in the tables it has to do with. A row from this list is never removed. A function of the app is first called where nothing of it stays, and if it would give rows of others to the review, such as the next free task, it is not called over the API and the report says "not decided". Any other effect that your functions have on the outside, such as sending an e-mail, is real: the review calls them.
+Before the review adds anything, it notes the keys of all rows in the tables it has to do with, and what stands in them, in temporary tables of its own connection. A row from this list is never removed. Some apps give something of others to every new account, such as the next free invitation, or count something in a row that the example points to. What was given to the review goes back at once, as it was.
+
+On your own computer all other rows are put back as they were too, at the end. So do not work in the app at the same time. On a project elsewhere nobody can know who has changed them, so the review touches nothing there and says which rows that it has pointed to are different now. Of a table with more than 50,000 rows only the keys are noted.
+
+A function of the app is first called where nothing of it stays, and if it would give rows of others to the review, such as the next free task, it is not called over the API and the report says "not decided". Any other effect that your functions have on the outside, such as sending an e-mail, is real: the review calls them.
 
 An account of the review is known by a mark that only the project sees, and not by its address.
 
@@ -19,7 +23,7 @@ The own rows are looked for after every attempt, so large tables take time: abou
 
 ## When a refusal counts
 
-A refusal can mean that somebody may not, or that the attempt was wrong. So a refusal only counts if the same attempt works for somebody permitted, or for the owner of the database. Otherwise the report says "not decided". The same holds if something other than a permission was in the way, such as a value that has to be unique. Rules are checked before constraints, so a constraint of the same table that is named in the answer proves that the rules had let it through. So does a key of another table that keeps a row from being removed. If the API does not answer at all, a refusal by the database is not enough either.
+A refusal can mean that somebody may not, or that the attempt was wrong. So a refusal only counts if the same attempt works for somebody permitted, or for the owner of the database. Otherwise the report says "not decided". The same holds if something other than a permission was in the way, such as a value that has to be unique. Rules are checked before constraints, so a constraint of the same table that is named in the answer proves that the rules had let it through. A column that was sent with a value and is empty all the same does not: then a trigger has taken it away, such as the company of somebody who has none. So does a key of another table that keeps a row from being removed. If the API does not answer at all, a refusal by the database is not enough either.
 
 Before and after, every token is shown to the project. If one does not work, the review stops, because everything would be refused then. In a long review, people sign in again before their token expires.
 
@@ -57,8 +61,8 @@ Something permitted that does not work is high as well: people cannot do their w
 - Apps whose people do not sign in with Supabase Auth, but with Clerk, Auth0 or Firebase. The review cannot make accounts there.
 - Apps in which nothing opens without a second factor. The people of the review have none, so everything would look too closed.
 - Views are only read, also if one could write through them.
-- The number of a row itself, such as `id`, is not tried to be changed. Keys that point to a person or another table are.
+- The number of a row itself, such as `id`, is not tried to be changed. Keys that point to a person or another table are, and so are the parts of a key with several columns.
 
 ## What it leaves behind
 
-Nothing that you can see. Accounts, companies, rows and files are removed, also if you stop the review half way, and whatever could not be removed is named. That is also looked for in tables that no key leads to, so rows that your app has written into a log of its own are named and stay. If the program is killed, the next review removes what it has left. Only one can run on a project at a time. Supabase keeps a line for a removed assistant with the time of its removal. Numbers of identity columns go on from where the review left them.
+Nothing that you can see. Accounts, companies, rows and files are removed, also if you stop the review half way, and whatever could not be removed is named. That is also looked for in tables that no key leads to, so rows that your app has written into a log of its own are named and stay. If the program is killed, the next review removes what carries its mark and what cannot be without that. Anything else that belongs to its accounts is set free and named, because it may be yours. Only one can run on a project at a time. Supabase keeps a line for a removed assistant with the time of its removal. Numbers of identity columns go on from where the review left them.

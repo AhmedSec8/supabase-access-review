@@ -108,7 +108,7 @@ def review(options: argparse.Namespace) -> int:
     for one in result.not_judged:
         print(f"  not in {options.policy.name}: {one.kind} {one.thing}")
     if result.left_behind:
-        print(f"  could not remove: {', '.join(result.left_behind)}")
+        print(f"  not as it was before: {'; '.join(result.left_behind)}")
     report = options.output / "report.html"
     print(f"\nReport: {report}")
     if options.open:

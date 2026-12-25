@@ -32,7 +32,7 @@ If you use it more often, install it: `uv tool install https://github.com/AhmedS
 
 Start your project with `supabase start`, in the folder that has the `supabase/` directory. Then:
 
-**1. Let it write a first table of permissions.** It reads how companies, roles and tables belong together, tries everything, and writes down what works today. What it could not do by itself is listed at the end of the file. It copes with many ways of building an app: roles in a table of their own, in the profile, in the token or as `is_admin`, companies or none, keys that nobody has told the database about. [Eleven small apps, each with other habits](tests/habits), are part of the tests.
+**1. Let it write a first table of permissions.** It reads how companies, roles and tables belong together, tries everything, and writes down what works today. What it could not do by itself is listed at the end of the file. It copes with many ways of building an app: roles in a table of their own, in the profile, in the token or as `is_admin`, companies or none, keys that nobody has told the database about. [26 small apps, each with other habits](tests/habits), are part of the tests.
 
 ```sh
 supabase-access-review draft --title "My app"

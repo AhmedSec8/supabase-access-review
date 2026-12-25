@@ -44,10 +44,12 @@ setup:
 |---|---|
 | `company` | adds a company and ends with `returning id`. Leave it out if your app has no companies |
 | `join` | gives a person a role |
+| `check` | whether the person has the role now, with yes or no. Some apps have a trigger that silently keeps roles from being changed. Then the review tries once more with nobody signed in, as from the dashboard, and says so if that does not help either |
 | `leave` | takes it away. Without it nobody is tried who has left |
 | `clean` | removes the company. Only needed if its table is not under `tables` |
 | `forget` | removes what your app makes for a new account by itself, if that keeps the account from being deleted |
 | `account` | what people tell your app when they sign up (`user_metadata`), if it does not accept an account without it: `account: {company_name: "{mark}", role: "{role}"}`. The usual names, such as `full_name` and `username`, are always there |
+| `email` | the address of a person, if your app only lets some in: `email: "{mark}@my-company.com"`. Nothing is sent to it |
 
 These run as the owner of the database. Values are passed beside the SQL and never put into it.
 
@@ -65,7 +67,7 @@ If the role stands in the token, write it to where the token takes it from. Peop
   leave: update auth.users set raw_app_meta_data = raw_app_meta_data - 'role' where id = {person}
 ```
 
-In all of the file these places are filled in: `{mark}` is a text that is found nowhere else, `{company}` the id of the company, `{person}` the person it is about, `{role}` their role, `{manager}` the person with that role, and `{public.invoices}` the id of the example of another table, which has to stand above. If its key has several columns, name one: `{public.invoices.number}`.
+In all of the file these places are filled in: `{mark}` is a text that is found nowhere else, `{company}` the id of the company, `{person}` the person it is about, `{role}` their role, `{manager}` the person with that role, `{colleague}` a second person beside `{person}`, for something between two people, `{number}` a number that no other company has, and `{public.invoices}` the id of the example of another table, which has to stand above. If its key has several columns, name one: `{public.invoices.number}`.
 
 ## Tables
 

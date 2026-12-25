@@ -45,7 +45,7 @@ def tasks(policy: Policy, stage: Stage) -> Iterable[Task]:
         yield Task("table", table, "add")
         moves = rules.company is not None and len(stage.companies) > 1 and form.key != [rules.company]
         for column in form.columns:
-            only_a_number = column.name in form.key and column.name not in form.points  # what a row is called says nothing about whose it is
+            only_a_number = [column.name] == form.key and column.name not in form.points  # what a row is called says nothing about whose it is
             if column.writable and not only_a_number and not (moves and column.name == rules.company):
                 yield Task("table", table, "change", column.name)
         if moves:
@@ -170,7 +170,7 @@ class Review:
             with undisturbed(self.say):
                 self.stage.clean()
             if self.stage.left_behind:
-                self.say("Could not remove: " + "; ".join(self.stage.left_behind))
+                self.say("Not as it was before: " + "; ".join(self.stage.left_behind))
         findings.sort(key=lambda finding: (list(Severity).index(finding.severity), finding.id))
         version = self.project.db.execute("select current_setting('server_version')").fetchone()
         return Result(

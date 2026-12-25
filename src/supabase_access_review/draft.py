@@ -21,6 +21,7 @@ from .attempts import Result as Tried
 from .attempts import Task, Tries
 from .guess import (
     OPEN,
+    above_company,
     accepted,
     another,
     fields,
@@ -88,13 +89,14 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
         raise ProjectError("The project has no tables that the app could ask. Are the migrations applied?")
     alone = None if team or given else given_roles(db, shapes)
     token = None if team or alone or given else roles_in_token(db)
-    written = team.roles if team else alone.role.choices if alone else token[1] if token else []
+    written = team.roles if team else alone.roles if alone else token[1] if token else []
     labels = {role: label_of(role) for role in written} or {"user": "user"}
     roles = list(given.roles) if given else list(dict.fromkeys(labels.values()))
     last = roles[-1]
     setup = given.setup if given else setup_of(db, team, shapes) if team else setup_for(alone, shapes[alone.table]) if alone else setup_in_token(token[0]) if token else Setup()
     if setup.join and not given:
-        setup = setup.model_copy(update={"join": with_names(setup.join, labels), "leave": setup.leave and with_names(setup.leave, labels)})
+        setup = setup.model_copy(update={part: text and with_names(text, labels) for part in ("join", "check", "leave") for text in [getattr(setup, part)]})
+    above = above_company(db, team, shapes) if team and not given else None
     tables: dict[str, Table] = {}
     skipped: dict[str, str] = {}
     others: dict[str, Table] = {}
@@ -107,6 +109,10 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
             values = row_of_company(db, team, shapes)
             tables[table] = Table(company=key, row={key: "{company}"}, add_with=values if any(map(has_place, values.values())) else None)
             continue
+        if above and table == above[0].points_to:
+            _, values, text = above
+            tables[table] = Table(row={text: "{mark}"}, add_with=values)
+            continue
         if team and table == team.members:
             row = {team.person.name: "{" + last + "}"} | ({} if team.person.by_itself else {team.company.name: "{company}"})
             joining = {team.company.name: "{company}", team.person.name: "{person}"} | ({team.role.name: highest(team.role)} if team.role else {})
@@ -117,12 +123,16 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
             by = alone or team.given  # type: ignore[union-attr]
             assert by is not None
             most = {one.name: value_for(one, team) for one in columns if one.needed} | {by.person.name: "{person}", by.role.name: highest(by.role)}
-            tables[table] = Table(belongs_to=last, row={by.person.name: "{person}"}, add_with=most)
+            tables[table] = Table(belongs_to=label_of(by.role.choices[-1]), row={by.person.name: "{person}"}, add_with=most)
             continue
         company = next((one.name for one in columns if team and one.points_to == team.companies), None)
         person = next((one.name for one in columns if one.points_to == ACCOUNTS), None)
         marked = next((one.name for one in columns if one.is_text and not one.choices and not one.points_to and one.fits and has_place(one.fits[0])), None)
         example = {one.name: value_for(one, team) for one in columns if one.needed or one.name in (company, person, marked)}
+        if not any(map(has_place, example.values())):  # without any text a number has to do
+            numbers = [one.name for one in columns if one.base in ("integer", "bigint", "numeric") and one.writable and not (one.key or one.points_to or one.choices)]
+            number = next(iter(numbers), None)
+            example |= {number: "{number}"} if number else {}
         known = {ACCOUNTS, *([team.companies] if team else []), *tables}
         missing = []
         for one in columns:
@@ -132,9 +142,10 @@ def structure(project: Project, title: str, given: Policy | None = None) -> tupl
         if missing or not any(map(has_place, example.values())):
             skipped[table] = f"needs a row of {missing[0]}" if missing else "no column in which a row of the review could be recognised"
             continue
-        above = any(one.points_to in tables and tables[str(one.points_to)].belongs_to for one in columns if one.name in example)  # such as a line of an order
-        example = accepted(db, table, columns, example)
-        tables[table] = Table(company=company, belongs_to=last if person or above else None, example=example)
+        hangs_on = any(one.points_to in tables and tables[str(one.points_to)].belongs_to for one in columns if one.name in example)  # such as a line of an order
+        example = accepted(db, table, columns, example, team, tables)
+        person = person or next((one.name for one in columns if one.points_to == ACCOUNTS and one.name in example), None)
+        tables[table] = Table(company=company, belongs_to=last if person or hangs_on else None, example=example)
         if any(one.name == person and one.by_itself for one in columns):  # such as a profile, which the app often makes by itself
             others[table] = tables[table]
             tables[table] = Table(company=company, belongs_to=last, row={str(person): "{person}"}, add_with=example)
@@ -233,9 +244,11 @@ def callable_things(db: psycopg.Connection[Any], schemas: list[str]) -> list[str
 def signing_out_ends(stage: Stage, tables: dict[str, Table]) -> bool:
     """Whether a token from before opens nothing any more. Supabase alone lets it work until it expires."""
     role = next(iter(stage.policy.roles))
-    old = stage.again(stage.one.people[role], "signed_out")
+    person = stage.one.people[role]
+    old = stage.again(person, "signed_out")
     stage.project.sign_out(old)
-    readable = [Task("table", name, "read") for name, table in tables.items() if {role, SELF} & set(table.read)]
+    policy = stage.policy.model_copy(update={"tables": tables})
+    readable = [task for name in tables if expected(policy, task := Task("table", name, "read"), person)]
     return bool(readable) and all(Tries(stage).database(old, task).result is not Tried.DONE for task in readable)
 
 
@@ -263,14 +276,20 @@ def sendable(db: psycopg.Connection[Any], name: str, table: Table) -> Table:
 
 
 def measured(stage: Stage, name: str, table: Table) -> Table:
-    """Who can do what in this table at the moment."""
+    """Who can do what in this table at the moment. That is asked over the API, or in the database if the API does not offer it."""
     tries = Tries(stage)
+    offered = name.split(".", 1)[0] in stage.policy.schemas
+
+    def works(tries: Tries, caller: Caller, task: Task) -> bool:
+        attempt = tries.api(caller, task) if offered else tries.database(caller, task)
+        return (tries.database(caller, task) if attempt.result is Tried.BLOCKED else attempt).result is Tried.DONE
+
     can: dict[tuple[str, str], list[str]] = {}
     for task in tasks(stage.policy, stage):
         if task.thing != name or task.action == "move" or (task.action == "add" and table.example is None and table.add_with is None):
             continue
         for caller in stage.callers.values():
-            if tries.database(caller, task).result is Tried.DONE:
+            if works(tries, caller, task):
                 can.setdefault((task.action, task.column or ""), []).append(caller.id)
 
     def who(action: str, column: str = "") -> list[str]:
@@ -287,14 +306,15 @@ def measured(stage: Stage, name: str, table: Table) -> Table:
                 found.append(role)
         return found
 
-    if not who("add") and (table.example or table.add_with):  # perhaps only some may, and in their own name, such as an invitation
+    if SELF not in who("add") and (table.example or table.add_with):  # some may only add in their own name, such as a teacher their course
         own = Tries(stage)
         own.policy = stage.policy.model_copy(update={"tables": {**stage.policy.tables, name: table.model_copy(update={"add": []})}})
-        can["add", ""] = [caller.id for caller in stage.callers.values() if own.database(caller, Task("table", name, "add")).result is Tried.DONE]
+        task = Task("table", name, "add")
+        can["add", ""] = [caller.id for caller in stage.callers.values() if caller.id in can.get(("add", ""), []) or works(own, caller, task)]
     columns = {column: who("change", column) for action, column in can if action == "change"}
     change: dict[str, list[str]] | list[str] = {column: roles for column, roles in columns.items() if roles}
     every = {str(task.column) for task in tasks(stage.policy, stage) if task.thing == name and task.action == "change"} - set(stage.shapes[name].key)
-    if isinstance(change, dict) and change and set(change) == every and len({tuple(roles) for roles in change.values()}) == 1:
+    if isinstance(change, dict) and every and every <= set(change) and len({tuple(roles) for roles in change.values()}) == 1:
         change = next(iter(change.values()))
     wanted = change if isinstance(change, dict) else every
     values = json.loads(next(iter(tries.row_of(name).values())))
@@ -351,5 +371,5 @@ def written(policy: Policy, skipped: dict[str, str], stubs: dict[str, Table], le
         text += "\n# People can use these as well. Write who may, under functions and files, or name them under leave_out with the reason:\n"
         text += "".join(f"#   {one}\n" for one in others)
     if left_behind:
-        text += "\n# Could not be removed after the trial: " + ", ".join(left_behind) + "\n"
+        text += "\n# Not as it was before the trial: " + ", ".join(left_behind) + "\n"
     return text

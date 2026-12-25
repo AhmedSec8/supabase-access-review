@@ -126,12 +126,13 @@ class Tries:
         if task.action == "remove":
             return self._effect(caller, self._send(caller, "DELETE", path, params=only, headers=headers), table=task.thing, removing=True)
         value = self._new_value(task)
-        attempt = self._effect(caller, self._send(caller, "PATCH", path, params=only, json=plain({task.column: value}), headers=headers), table=task.thing)
+        answer = self._send(caller, "PATCH", path, params=only, json=plain({task.column: value}), headers=headers)
+        attempt = self._effect(caller, answer, table=task.thing, column=None if value == self._value(task) else task.column)
         return replace(attempt, same=value == self._value(task) and not attempt.changed)
 
     def _api_add(self, caller: Caller, table: str, path: str, headers: dict[str, str], row: dict[str, Any]) -> Attempt:
         answer = self._send(caller, "POST", path, json=plain(row), headers=headers)
-        attempt = self._effect(caller, answer, table=table, own_is_fine=self._others_have_their_own(caller, table))
+        attempt = self._effect(caller, answer, table=table, own_is_fine=self._others_have_their_own(caller, table), sent=sent_in(row))
         if isinstance(answer, httpx.Response) and answer.status_code < 300 and attempt.result is Result.DONE and not attempt.changed:
             self.stage.left_behind.append(f"a row that {caller.id} added to {table}, and that could not be found again")
         return attempt
@@ -145,9 +146,14 @@ class Tries:
         """In the name of the person of the example, and then in the caller's own name. Rules often look at nothing else."""
         row = self.stage.new_row(table)
         rules = self.policy.tables[table]
-        if caller is None or caller.person is None or (SELF in rules.add and (rules.company is None or caller.kind in ALIVE)):
+        people = {str(value) for value in row.values()} & set(self.stage.accounts)
+        if caller is None or not people or (SELF in rules.add and (rules.company is None or caller.kind in ALIVE)):
             return [row]  # a row of one's own is just what "self" permits
-        own = {column: caller.person if str(value) in self.stage.accounts else value for column, value in row.items()}
+        if caller.person is None:  # an order of a guest belongs to nobody
+            empty = {column.name for column in self.stage.shapes[table].columns if column.may_be_empty}
+            return [row, {column: None if value in people else value for column, value in row.items()}] if all(c in empty for c, v in row.items() if v in people) else [row]
+        mine = self.stage.one.people[rules.belongs_to or next(iter(self.policy.roles))].person  # and not the other one, in something between two people
+        own = {column: caller.person if value in people and (value == mine or len(people) == 1) else value for column, value in row.items()}
         return [row] if own == row else [row, own]
 
     @staticmethod
@@ -191,23 +197,33 @@ class Tries:
         own_is_fine: bool = False,
         failed: bool = False,
         removing: bool = False,
+        column: str | None = None,
+        sent: frozenset[str] = frozenset(),
     ) -> Attempt:
-        """Judges by what is there now, and puts it back. [table] is the one that was written to, and [failed] what a tool says."""
+        """
+        Judges by what is there now, and puts it back. [table] is the one that was written to, [column] the one that should have
+        another value now, [sent] those that got one, and [failed] what a tool says.
+        """
         now = self.stage.state()
-        does = self.stage.concerns(now, caller, own_is_fine=own_is_fine)
+        kept = column is not None and table is not None and self._kept_its_value(table, column, now[table].get(self.stage.one.keys[table]))
+        does = not kept and self.stage.concerns(now, caller, own_is_fine=own_is_fine, table=table)
         changed = self.stage.restore(now)
         if isinstance(answer, Attempt):
             return Attempt("api", Result.DONE, answer.told, changed=True) if does else answer
         code = code_of(answer)
         said = f"HTTP {answer.status_code}" + (f", {code}" if code else "")
         good = answer.status_code < 300 and not failed
-        if does or (good and any(mark in answer.text for mark in marks)):
+        if does or (good and any(is_in(mark, answer.text) for mark in marks)):
             return Attempt("api", Result.DONE, said, changed=changed)
         rows = answer.headers.get("content-range", "").rpartition("/")[2]
+        if good and kept:
+            return Attempt("api", Result.NOTHING, said + ", the value stayed as it was")
         if good and not changed and rows.isdigit() and int(rows) > 0:
             return Attempt("api", Result.DONE, said)
         if good:
             return Attempt("api", Result.NOTHING, said + (", only something of one's own" if changed else ", nothing changed"))
+        if code == "23502" and (empty := EMPTY.match(str(body_of(answer).get("message")))) and empty[1] in sent:
+            return Attempt("api", Result.REFUSED, f"{said}, the app has taken {empty[1]} away")
         if table and is_constraint(answer, table, self.stage.shapes[table].constraints, removing=removing):
             return Attempt("api", Result.DONE, f"{said}, only a constraint was in the way")
         return Attempt("api", Result.BLOCKED if code[:2] in NO_ANSWER and table else Result.REFUSED, said)
@@ -310,7 +326,7 @@ class Tries:
         reply = mcp_reply(answer)
         failed = "error" in reply or bool(reply.get("result", {}).get("isError"))
         attempt = self._effect(caller, answer, self._marks(tool), failed=failed)
-        if taken := self.stage.rows.of_others(self.project.db) - self.stage.others_at_the_start:
+        if taken := self.stage.rows.of_others(self.project.db) - self.stage.others_at_the_start:  # and could not be given back
             self.stage.others_at_the_start |= taken
             self.stage.left_behind.append(f"the tool {task.thing} has given {len(taken)} rows of {', '.join(sorted({table for table, _ in taken}))} to the review")
         told = {Result.DONE: "the tool did it" if attempt.changed else "the tool showed it", Result.NOTHING: "the tool did nothing"}.get(attempt.result, "the tool refused")
@@ -329,6 +345,8 @@ class Tries:
         by_rows: bool = False,
         own_is_fine: bool = False,
         removing: bool = False,
+        column: str | None = None,
+        sent: frozenset[str] = frozenset(),
         keep: bool = False,
     ) -> Attempt:
         """
@@ -346,15 +364,22 @@ class Tries:
                     rows = done.fetchall() if done.description else []
                     count = done.rowcount
             except psycopg.Error as problem:
-                return refusal(problem, table, removing=removing)
-            if marks is None and not by_rows:
+                return refusal(problem, table, removing=removing, sent=sent)
+            if column is not None and table is not None and count > 0:
+                db.execute("reset role")
+                there = db.execute(sql.SQL("select to_jsonb(t)::text from {} t where {}").format(name(table), where(self.stage.one.rows[table]))).fetchone()
+                if self._kept_its_value(table, column, there[0] if there else None):
+                    return Attempt("database", Result.NOTHING, "the value stayed as it was")
+            if marks is None and not by_rows and not (removing and count <= 0):
                 return Attempt("database", Result.DONE if count > 0 else Result.NOTHING, f"{max(count, 0)} rows")
             db.execute("reset role")
             now: State = self.stage.state()
-            if self.stage.concerns(now, caller, own_is_fine=own_is_fine):
+            if self.stage.concerns(now, caller, own_is_fine=own_is_fine, table=table):
                 return Attempt("database", Result.DONE, "it did it")
+            if removing:
+                return Attempt("database", Result.NOTHING, "0 rows")
             text = json.dumps(rows, default=str, ensure_ascii=False)  # the same words as in an answer of the API
-            if any(mark in text for mark in marks or ()):
+            if any(is_in(mark, text) for mark in marks or ()):
                 return Attempt("database", Result.DONE, "it showed it")
             if now != self.stage.start:
                 return Attempt("database", Result.NOTHING, "only something of one's own")
@@ -374,18 +399,20 @@ class Tries:
         column = sql.Identifier(str(task.column))
         value = self._new_value(task)
         same = value == self._value(task)
+        changing = None if same else str(task.column)
         # Out of JSON, so that the database gives it the type of the column.
         new = sql.SQL("(jsonb_populate_record(null::{}, {}::jsonb)).{}").format(table, sql.Literal(json.dumps({str(task.column): plain(value)})), column)
-        asked = self._in_database(caller, sql.SQL("update {} t set {} = {} where {}").format(table, column, new, where(key)), [], table=task.thing)
-        return replace(self._without_looking(caller, task.thing, asked, sql.SQL("update {} set {} = {}").format(table, column, new)), same=same)
+        asked = self._in_database(caller, sql.SQL("update {} t set {} = {} where {}").format(table, column, new, where(key)), [], table=task.thing, column=changing)
+        asked = self._without_looking(caller, task.thing, asked, sql.SQL("update {} set {} = {}").format(table, column, new), column=changing)
+        return replace(asked, same=same)
 
     def _database_add(self, caller: Caller | None, table: str, row: dict[str, Any]) -> Attempt:
         columns = sql.SQL(", ").join(map(sql.Identifier, row))
         query = sql.SQL("insert into {} ({}) values ({})").format(name(table), columns, sql.SQL(", ").join([sql.Placeholder()] * len(row)))
         own_is_fine = caller is not None and self._others_have_their_own(caller, table)
-        return self._in_database(caller, query, self.stage.typed(table, row), table=table, by_rows=True, own_is_fine=own_is_fine)
+        return self._in_database(caller, query, self.stage.typed(table, row), table=table, by_rows=True, own_is_fine=own_is_fine, sent=sent_in(row))
 
-    def _without_looking(self, caller: Caller | None, table: str, asked: Attempt, query: sql.SQL | sql.Composed, *, removing: bool = False) -> Attempt:
+    def _without_looking(self, caller: Caller | None, table: str, asked: Attempt, query: sql.SQL | sql.Composed, *, removing: bool = False, column: str | None = None) -> Attempt:
         """
         The same without naming a row. Whoever names one is held by the rule for reading as well, before and after the change, and
         whoever names none only by the rule for changing. A rule that is there only for this attempt keeps all other rows of the
@@ -396,7 +423,7 @@ class Tries:
         try:
             with self.stage.tried():
                 self.stage.only_the_example(table)
-                again = self._in_database(caller, query, [], table=table, removing=removing, keep=True)
+                again = self._in_database(caller, query, [], table=table, removing=removing, column=column, keep=True)
         except (psycopg.errors.LockNotAvailable, psycopg.errors.InsufficientPrivilege):
             return asked
         return replace(again, told="done without naming the row") if again.result is Result.DONE else asked
@@ -479,6 +506,10 @@ class Tries:
     def _value(self, task: Task) -> Any:
         return json.loads(next(iter(self.row_of(task.thing).values())))[str(task.column)]
 
+    def _kept_its_value(self, table: str, column: str, row: str | None) -> bool:
+        """Some triggers refuse nothing and silently keep what was there."""
+        return row is not None and bool(json.loads(row)[column] == json.loads(next(iter(self.row_of(table).values())))[column])
+
     def row_of(self, table: str) -> dict[str, str]:
         key = self.stage.one.keys[table]
         return {key: self.stage.start[table][key]}
@@ -488,12 +519,13 @@ NO_ANSWER = ("23", "40", "53", "55", "57")
 """Errors that say nothing about permissions: a value that does not fit, a conflict, no room, a lock, a timeout."""
 
 
-def refusal(problem: psycopg.Error, table: str | None = None, *, removing: bool = False) -> Attempt:
+def refusal(problem: psycopg.Error, table: str | None = None, *, removing: bool = False, sent: frozenset[str] = frozenset()) -> Attempt:
     """
     Which error is an answer to "may I?".
 
     Rules are checked before constraints. So a constraint of the table that is written to means that the rules had let it through,
     and so does a key of any table that keeps the row, or something that would go with it, from being removed.
+    If a column is empty that was sent with a value, a trigger has taken it away, such as the company of somebody who has none.
     An error that a trigger or a function raises may be the permission check itself, or not. And if a function stops at a
     constraint, it has done nothing: whether that is right shows in whether it works for somebody else.
     """
@@ -501,9 +533,17 @@ def refusal(problem: psycopg.Error, table: str | None = None, *, removing: bool 
     if code == "42501":
         return Attempt("database", Result.REFUSED, "refused")
     stopped = about.constraint_name or about.column_name
-    if code.startswith("23") and stopped and (table == f"{about.schema_name}.{about.table_name}" or (removing and code == "23503")):
+    if code == "23502" and about.column_name in sent:
+        return Attempt("database", Result.REFUSED, f"the app has taken {about.column_name} away")
+    if code.startswith("23") and stopped and (table == f"{about.schema_name}.{about.table_name}" or (table and is_held(first_line(problem), table, removing=removing))):
         return Attempt("database", Result.DONE, f"only the constraint {stopped} was in the way")
     return Attempt("database", Result.BLOCKED if code[:2] in NO_ANSWER and table else Result.REFUSED, first_line(problem)[:120])
+
+
+def is_held(said: str, table: str, *, removing: bool) -> bool:
+    """Whether a row of this table, or one that would go with it, cannot be without another one. Then somebody had got as far as that."""
+    held = re.match(r'update or delete on table "([^"]+)" violates', said)
+    return held is not None and (removing or held[1] == table.split(".", 1)[1])
 
 
 def body_of(answer: httpx.Response) -> dict[str, Any]:
@@ -524,11 +564,24 @@ def is_constraint(answer: httpx.Response, table: str, constraints: frozenset[str
     said = str(body_of(answer).get("message"))
     if not code_of(answer).startswith("23"):
         return False
-    empty = re.match(r'null value in column "[^"]+" of relation "([^"]+)"', said)
+    if empty := EMPTY.match(said):
+        return empty[2] == table.split(".", 1)[1]
     stopped = re.search(r'constraint "([^"]+)"', said)
-    if empty:
-        return empty[1] == table.split(".", 1)[1]
-    return stopped is not None and (stopped[1] in constraints or (removing and code_of(answer) == "23503"))
+    return stopped is not None and (stopped[1] in constraints or is_held(said, table, removing=removing))
+
+
+EMPTY = re.compile(r'null value in column "([^"]+)" of relation "([^"]+)"')
+
+
+def is_in(mark: str, text: str) -> bool:
+    """A short one only as a whole, because the number 5 is not in 1500."""
+    if len(mark) > 8:
+        return mark in text
+    return re.search(rf"(?<![\w-]){re.escape(mark)}(?![\w-])", text) is not None
+
+
+def sent_in(row: dict[str, Any]) -> frozenset[str]:
+    return frozenset(column for column, value in row.items() if value is not None)
 
 
 def plain(value: Any) -> Any:

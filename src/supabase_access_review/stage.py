@@ -2,7 +2,7 @@
 What the review works on: two companies of its own, with people, rows and files in them.
 
 Every row that is added here carries a mark that is found nowhere else, so that it can be recognised in any answer. After each
-attempt everything is put back, and at the end it is removed. Data that was there before is never asked for or changed.
+attempt everything is put back, and at the end it is removed. Data that was there before is given back if the app has changed it.
 """
 
 from __future__ import annotations
@@ -25,10 +25,10 @@ from psycopg import sql
 
 from .policy import PLACE, Policy, Table, has_place
 from .project import Caller, Project, ProjectError, name, told
-from .rows import USER_LIKE, Rows, State, adapted, among, key_text, one_row, shape, values_of
+from .rows import Rows, State, adapted, among, key_text, one_row, shape
 
 LOCK = "hashtext('supabase-access-review')"
-UNIQUE = ("mark", "person", "company")
+UNIQUE = ("mark", "person", "company", "number")
 """Places that are filled with something that only the review has."""
 ALIVE = ("role", "colleague", "assistant")
 """Kinds of callers who belong to the company and whose session is open."""
@@ -38,6 +38,8 @@ ALIVE = ("role", "colleague", "assistant")
 class Company:
     label: str
     mark: str
+    number: int = 0
+    """Another one for each company, for columns with a number that nobody else may have."""
     id: Any = None
     people: dict[str, Caller] = field(default_factory=dict)
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -54,7 +56,7 @@ class Stage:
         self.run = secrets.token_hex(4)
         self.password = secrets.token_urlsafe(24) + "aA1!"
         self.shapes = {table: shape(project.db, table) for table in policy.tables}
-        self.marked: dict[str, set[str]] = {}
+        self.marked: dict[str, dict[str, set[str]]] = {}
         """Columns in which the example has the mark, also where a trigger or a default has put it."""
         self.rows = Rows(project.db, self.shapes, self._signs)
         self.new_values: dict[tuple[str, str], Any] = {}
@@ -119,10 +121,11 @@ class Stage:
             raise ProjectError("Another review is running on this project. Try again when it has finished")
         self.keeper = keeper
         self.remove_earlier()
-        self.rows.remember(self.project.db)
-        self.rows.remember(keeper)
+        local = self.project.keys.local
+        self.rows.remember(self.project.db, everything=local)
+        self.rows.remember(keeper, everything=local)
         for label in ["one"] if self.policy.single_people else ["one", "two"]:
-            company = Company(label, f"review-{self.run}-{label}")
+            company = Company(label, f"review-{self.run}-{label}", number=10_000 + 2 * secrets.randbelow(8_000) + len(self.companies))
             self.companies.append(company)
             for role in self.policy.roles:
                 company.people[role] = self._person(role if label == "one" else f"other_{role}", "role" if label == "one" else "other", role)
@@ -144,6 +147,7 @@ class Stage:
             self._join(self.one, both, first)
             self._enter(self._join(self.companies[1], both, last))
         self.callers["stranger"] = Caller("stranger", "stranger")
+        self._give_back()
         for company in self.companies:
             for table, rules in self.policy.tables.items():
                 company.rows[table] = self._example(table, rules, company)
@@ -155,18 +159,23 @@ class Stage:
         if self.policy.setup.leave:
             role = next(iter(self.policy.roles))
             former = self._enter(self._join(self.one, self._person("former", "former", role), role))
-            self._sql(self.policy.setup.leave, self.one, person=former, role=role)
-            if self.policy.sessions.left == "expires":
+            self._set_role(self.policy.setup.leave, self.one, former, role, wanted=False)
+            if self.policy.sessions.left == "expires" and former.id in self.callers:
                 self.before_leaving = former
                 self._enter(former)
         self._end_sessions()
-        self.rows.forget_how()
+        self._give_back()
         self.rows.start = self.state()
-        self.others_at_the_start = self.rows.of_others(self.project.db)
+        self.others_at_the_start = self.rows.taken
+
+    def _give_back(self) -> None:
+        """Some apps give something to every new account, such as the next free invitation. It belongs to others and goes back at once."""
+        self.rows.forget_how()
+        self.rows.give_back(self.project.db, self.rows.of_others(self.project.db))
 
     def _person(self, label: str, kind: str, role: str | None) -> Caller:
         email = self.address(label)
-        person = self.project.add_person(email, self.password, {"access_review": self.run}, self._says(email.split("@")[0], role))
+        person = self.project.add_person(email, self.password, {"access_review": self.run}, self._says(label, role))
         self.accounts.append(person)
         self.callers[label] = Caller(label, kind, role, None, person)
         return self.callers[label]
@@ -196,10 +205,11 @@ class Stage:
         """The label can have capital letters, or letters that are not possible in an address. Then something is added that tells it apart."""
         plain = re.sub("[^a-z0-9]+", "-", label)
         apart = "" if plain == label.replace("_", "-") else hashlib.sha256(label.encode()).hexdigest()[:6]
-        return f"review-{self.run}-{plain}{apart}@example.com"
+        return self.policy.setup.email.replace("{mark}", f"review-{self.run}-{plain}{apart}")
 
-    def _says(self, mark: str, role: str | None) -> dict[str, Any]:
+    def _says(self, label: str, role: str | None) -> dict[str, Any]:
         """What the person tells at sign-up. The usual names are always there, and the file can add others."""
+        mark = f"review-{self.run}-{label.replace('_', '-').lower()}"
         short = f"review{self.run}{len(self.accounts):02}"  # some apps want a name in short, small and without a hyphen
         usual = {"name": mark, "full_name": mark, "display_name": mark, "first_name": "Review", "last_name": mark, "username": short, "user_name": short}
 
@@ -224,8 +234,24 @@ class Stage:
 
     def _join(self, company: Company, person: Caller, role: str) -> Caller:
         if self.policy.setup.join:
-            self._sql(self.policy.setup.join, company, person=person, role=role)
+            self._set_role(self.policy.setup.join, company, person, role, wanted=True)
         return person
+
+    def _set_role(self, text: str, company: Company, person: Caller, role: str, *, wanted: bool) -> None:
+        """
+        A trigger can keep people from changing roles, their own as well. So if it did not work as the person, it is tried once more
+        with nobody signed in, as from the dashboard.
+        """
+        check = self.policy.setup.check
+        for signed_in in (True, False):
+            self._sql(text, company, person=person, role=role, signed_in=signed_in)
+            if not check:
+                return
+            if bool(self._sql(check, company, person=person, role=role)) is wanted:
+                return
+        if wanted:
+            raise ProjectError(f"setup.join: afterwards the person does not have the role {role}. Something in the app keeps it from being changed, in: {text}")
+        self.callers.pop(person.id, None)  # somebody who cannot lose the role is nobody who has lost it
 
     def _connect_assistants(self) -> None:
         if not self.project.has_assistants():
@@ -262,7 +288,9 @@ class Stage:
         if len(found) != 1 and not form.view:
             raise ProjectError(f'tables.{table}: "row" finds {len(found)} rows for a new company. It has to be exactly one')
         company.keys[table], whole = found[0]
-        self.marked.setdefault(table, set()).update(column for column, value in whole.items() if value == company.mark)
+        for column, value in whole.items():  # a trigger may have written it in capitals
+            if isinstance(value, str) and company.mark in value.lower():
+                self.marked.setdefault(table, {}).setdefault(column, set()).add(value)
         return {column: whole[column] for column in form.key}
 
     def typed(self, table: str, row: dict[str, Any]) -> list[Any]:
@@ -286,7 +314,11 @@ class Stage:
         people = {role: one.person for role, one in company.people.items()}
         rows = {table: next(iter(key.values())) for table, key in company.rows.items() if len(key) == 1}
         rows |= {f"{table}.{column}": value for table, key in company.rows.items() for column, value in key.items()}
-        return {**rows, **people, "company": company.id, "mark": company.mark, "person": first.person if first else None}
+        # A second person beside the first, for something between two people.
+        second = self.callers.get(f"colleague_{first.role}" if company.label == "one" else "both") if first else None
+        beside = second or next((one for one in reversed(company.people.values()) if first and one.id != first.id), None)
+        own = {"company": company.id, "mark": company.mark, "number": company.number, "person": first.person if first else None}
+        return {**rows, **people, **own, "colleague": beside.person if beside else None}
 
     def fill(self, value: Any, company: Company, person: Caller | None = None) -> Any:
         words = self.words(company, person)
@@ -305,19 +337,28 @@ class Stage:
 
         return words[whole[1]] if whole and whole[1] in words else re.sub(PLACE, put, value)
 
-    def _sql(self, text: str, company: Company, *, person: Caller, role: str | None = None) -> Any:
-        """The SQL of the policy, with values passed beside it and never inside it."""
-        values = {**self.words(company, person), "role": role}
-        query = re.sub(PLACE, lambda match: f"%({match[1]})s", text.replace("%", "%%"))
-        try:
-            with self.project.db.transaction():
-                self.speak_as(person)
-                done = self.project.db.execute(query.encode(), values)
-                row = done.fetchone() if done.description else None
-        except (psycopg.Error, KeyError) as problem:
-            why = f"{{{problem.args[0]}}} is not known here" if isinstance(problem, KeyError) else first_line(problem)
-            raise ProjectError(f"setup: {why}, in: {text}") from None
-        return row[0] if row else None
+    def _sql(self, text: str, company: Company, *, person: Caller, role: str | None = None, signed_in: bool = True) -> Any:
+        """
+        The SQL of the policy, with values passed beside it and never inside it. It runs as if the person were signed in, because
+        triggers often ask for that. If one refuses just this, it runs once more with nobody signed in.
+        """
+        words = {**self.words(company, person), "role": role}
+        places = list(dict.fromkeys(one for one in re.findall(PLACE, text) if one in words))
+        query = re.sub(PLACE, lambda match: f"%(p{places.index(match[1])})s" if match[1] in places else match[0], text.replace("%", "%%"))
+        values = {f"p{number}": words[place] for number, place in enumerate(places)}
+        first = None
+        for as_the_person in (True, False) if signed_in else (False,):
+            try:
+                with self.project.db.transaction():
+                    if as_the_person:
+                        self.speak_as(person)
+                    done = self.project.db.execute(query.encode(), values)
+                    row = done.fetchone() if done.description else None
+                    return row[0] if row else None
+            except psycopg.Error as problem:
+                first = first or problem
+        unknown = next((f"{{{one}}} is not known here" for one in re.findall(PLACE, text) if one not in words), None)
+        raise ProjectError(f"setup: {unknown or (first_line(first) if first else '')}, in: {text}")
 
     # What is there, and putting it back ----------------------------------------------------------------------------------------
 
@@ -342,32 +383,57 @@ class Stage:
         companies = [str(company.id) for company in self.companies if company.id is not None]
         if rules.company and companies:
             tests.append(among(rules.company, companies, kinds[rules.company]))
-        tests += [among(column, [company.mark for company in self.companies], kinds[column]) for column in sorted(self.marked.get(table, ()))]
+        tests += [among(column, sorted(values), kinds[column]) for column, values in sorted(self.marked.get(table, {}).items())]
         for column, value in (rules.add_with or rules.example or {}).items():
             if has_place(value) and set(re.findall(PLACE, value)) <= {*UNIQUE, *self.policy.roles}:
                 filled = str(self.new_row(table, {column: value})[column])
                 if filled != "None":
-                    tests.append(among(column, self.accounts if filled in self.accounts else [filled], kinds[column]))
+                    tests.append(among(column, self.accounts if filled in self.accounts else [filled, filled.upper(), filled.lower()], kinds[column]))
         return tests
 
-    def concerns(self, now: State, caller: Caller | None, *, own_is_fine: bool) -> bool:
+    def concerns(self, now: State, caller: Caller | None, *, own_is_fine: bool, table: str | None = None) -> bool:
         """
         Whether something in the listed tables has changed that is not only the caller's own business: people of the other company
-        may work in theirs, and where the file says "self", everybody may have rows of their own.
+        may work in theirs, and where the file says "self", everybody may have rows of their own. [table] is the one that was
+        written to. What a trigger notes about the caller in another one is no way in.
         """
-        for table in self.rows.listed:
-            before, after = self.start[table], now[table]
+        for one in self.rows.listed:
+            before, after = self.start[one], now[one]
             for key in before.keys() | after.keys():
-                rows = [values_of(row) for row in (before.get(key), after.get(key)) if row is not None]
-                if before.get(key) != after.get(key) and not (caller and all(self._is_own(caller, row, own_is_fine=own_is_fine) for row in rows)):
+                rows: list[dict[str, Any]] = [json.loads(row) for row in (before.get(key), after.get(key)) if row is not None]
+                aside = table is not None and one != table
+                if before.get(key) != after.get(key) and not (caller and all(self._is_own(caller, one, row, now, own_is_fine=own_is_fine, aside=aside) for row in rows)):
                     return True
         return False
 
-    def _is_own(self, caller: Caller, row: set[str], *, own_is_fine: bool) -> bool:
-        one = str(self.one.id) if self.one.id is not None else None
-        if caller.kind in ("other", "other_assistant") and one not in row and {str(self.companies[1].id), self.companies[1].mark} & row:
+    def _is_own(self, caller: Caller, table: str, row: dict[str, Any], now: State, *, own_is_fine: bool, aside: bool) -> bool:
+        values = {str(value) for value in row.values() if value is not None}
+        known = self._company_of(table, row, now)
+        ids = [str(company.id) for company in self.companies if company.id is not None]
+        # Without a column for the company, its id tells something only if it is no small number, which can be anything else as well.
+        in_one = known == ids[0] if known and ids else bool(ids and len(ids[0]) > 8 and ids[0] in values)
+        if caller.kind in ("other", "other_assistant") and not in_one:
+            theirs = self.companies[1]
+            if known == str(theirs.id) if known else ({theirs.mark} | ({str(theirs.id)} if len(str(theirs.id)) > 8 else set())) & values:
+                return True
+        if aside and caller.person in values and not in_one:
             return True
-        return own_is_fine and caller.person in row and (one not in row or caller.kind in ALIVE)
+        return own_is_fine and caller.person in values and (not in_one or caller.kind in ALIVE)
+
+    def _company_of(self, table: str, row: dict[str, Any], now: State, depth: int = 0) -> str | None:
+        """The company of a row: out of its column, or out of the row that it points to, such as the contact of a reminder."""
+        rules = self.policy.tables.get(table)
+        if rules and rules.company:
+            return None if row.get(rules.company) is None else str(row[rules.company])
+        for parent, found in self.rows.links.items() if depth < 4 else ():
+            for link in found:
+                if link.table != table or parent not in self.rows.shapes:
+                    continue
+                wanted = [row.get(column) for column in link.columns]
+                above = next((one for one in map(json.loads, now[parent].values()) if [one[column] for column in link.points_to] == wanted), None)
+                if above is not None and (company := self._company_of(parent, above, now, depth + 1)):
+                    return company
+        return None
 
     def new_row(self, table: str, values: dict[str, Any] | None = None) -> dict[str, Any]:
         """What somebody sends to add a row. It is in the name of the person the example belongs to, whoever sends it."""
@@ -379,10 +445,10 @@ class Stage:
 
     def restore(self, now: State) -> bool:
         """Back to the start. Says whether there was something to put back."""
-        if now == self.start:
+        if now == self.start and self.rows.taken == self.others_at_the_start:
             return False
         self.rows.restore(self.project.db, now)
-        return True
+        return now != self.start
 
     def put_file(self, bucket: str, path: str, content: str) -> None:
         answer = self.project.as_owner(
@@ -424,14 +490,24 @@ class Stage:
         for company in self.companies:
             for bucket, path in company.files.items():
                 self._remove(f"the file {path} in {bucket}", partial(self.remove_file, bucket, path))
-        kept = self._remove("rows of the review", lambda: self.rows.remove(db))
-        self.left_behind += kept if isinstance(kept, list) else []
+        if self.project.keys.local:
+            self._remove("changes to other rows", lambda: self.rows.give_back(db))
+        else:
+            told = self._remove("a look at other rows", lambda: self.rows.borrowed(db))
+            self.left_behind += told if isinstance(told, list) else []
+        self._remove("rows of the review", lambda: self.rows.remove(db, self.accounts))
+        held = self._remove("a look at other rows", lambda: self.rows.held(db, self.accounts))
+        held = held if isinstance(held, set) else set(self.accounts)
+        self.left_behind += [f"the account {person}, because rows that were there before belong to it now" for person in self.accounts if person in held]
         for company in reversed(self.companies):
             if self.policy.setup.clean and company.id is not None:
                 self._remove(f"the company {company.mark}", partial(self._sql, self.policy.setup.clean, company, person=next(iter(company.people.values()))))
         if self.assistant and not self._remove(f"the assistant {self.assistant}", partial(self.project.remove_assistant, self.assistant)):
             self.left_behind.append(f"the assistant {self.assistant}")
-        self._remove_accounts(self.accounts)
+        self._remove_accounts([person for person in self.accounts if person not in held])
+        if self.project.keys.local:  # once more, because removing an account can set off something as well
+            changed = self._remove("changes to other rows", lambda: self.rows.give_back(db))
+            self.left_behind += changed if isinstance(changed, list) else []
         ids = [str(company.id) for company in self.companies if company.id is not None and len(str(company.id)) > 20]
         traces = self._remove("traces", lambda: self.rows.traces(db, [f"review-{self.run}-", f"review{self.run}", *self.accounts, *ids], everywhere=self.project.keys.local))
         self.left_behind += traces if isinstance(traces, list) else []
@@ -461,7 +537,7 @@ class Stage:
         db = self.project.db
         rows = db.execute(
             "select id::text, raw_app_meta_data ->> 'access_review', raw_app_meta_data ->> 'access_review_company' from auth.users "
-            "where raw_app_meta_data ? 'access_review' and email like 'review-%@example.com'"
+            "where raw_app_meta_data ? 'access_review' and email like '%review-%'"
         ).fetchall()
         runs = sorted({run for _, run, _ in rows if run and re.fullmatch("[0-9a-f]{8}", run)} - {self.run})
         if not runs:
@@ -475,15 +551,17 @@ class Stage:
             rules = self.policy.tables.get(table)
             kinds = {column.name: column.type for column in self.rows.shapes[table].columns}
             tests: list[sql.Composable] = [among(column, marks, kinds[column]) for column in texts]
-            tests += [among(column, [person for person, _ in earlier], kinds[column]) for column in self.rows.shapes[table].people if USER_LIKE.search(column)]
+            needed = [column.name for column in self.rows.shapes[table].columns if not column.may_be_empty]
+            tests += [among(column, [person for person, _ in earlier], kinds[column]) for column in self.rows.shapes[table].people if column in needed]
             return [*tests, among(rules.company, companies, kinds[rules.company])] if rules and rules.company and companies else tests
 
         for bucket, path in db.execute("select bucket_id, name from storage.objects where name ~ %s", [f"review-({'|'.join(runs)})-"]).fetchall():
             self._remove(f"the file {path} in {bucket}", partial(self.remove_file, bucket, path))
-        self._remove("rows of an earlier review", lambda: self.rows.remove_earlier(db, signs))
+        told_of = self._remove("rows of an earlier review", lambda: self.rows.remove_earlier(db, signs, [person for person, _ in earlier]))
+        self.left_behind += told_of if isinstance(told_of, list) else []
         for company in companies:
             if self.policy.setup.clean:
-                self._remove(f"the company {company}", partial(self._sql, self.policy.setup.clean, Company("", "", company), person=Caller("", "")))
+                self._remove(f"the company {company}", partial(self._sql, self.policy.setup.clean, Company("", "", id=company), person=Caller("", "")))
         has_clients = db.execute("select to_regclass('auth.oauth_clients') is not null").fetchone()
         names = [f"Access review {run}" for run in runs]
         if has_clients and has_clients[0]:

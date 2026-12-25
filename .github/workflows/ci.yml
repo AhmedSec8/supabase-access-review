@@ -85,7 +85,7 @@ jobs:
           NEEDS_SUPABASE: bookings
 
   habits:
-    name: Eleven apps, each with other habits
+    name: 26 apps, each with other habits
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

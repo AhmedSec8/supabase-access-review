@@ -50,8 +50,9 @@ def test_values_as_sql() -> None:
         "'{}'",
         "'' || {mark} || '@example.com'",
     ]
+    assert as_sql("-{number}") == "('-' || {number}::text || '')::numeric"
     assert named("public.Order Items") == 'public."Order Items"'
-    assert role_as_sql(Field("is_admin", "is_admin", "boolean", False, choices=["admin", "user"])) == "{role} = 'admin'"
+    assert role_as_sql(Field("is_admin", "is_admin", "boolean", False, choices=["admin", "user"])) == "({role} = 'admin')"
 
 
 def test_a_second_row_beside_the_first() -> None:

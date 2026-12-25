@@ -20,8 +20,8 @@ ANYONE = "anyone"
 """Also without signing in."""
 
 ACTIONS = ("read", "add", "change", "remove")
-IDENTIFIER = r"[^\W\d][\w$ -]*"
-PLACE = r"\{([\w.-]+)\}"
+SCHEMA, IDENTIFIER = r"[^.\"{}\n]+", r"[^\"{}\n]+"
+PLACE = r"\{([^{}\"':,\n]+)\}"
 """Where something is filled in: {mark}, {company}, {public.invoices}, ..."""
 
 
@@ -77,9 +77,13 @@ class Setup(Part):
 
     account: dict[str, Any] = {}
     """What a person tells the app at sign-up (user_metadata), if the usual names are not enough."""
+    email: str = "{mark}@example.com"
+    """The address of a person, if the app does not let everybody in."""
     company: str | None = None
     """Adds a company and returns its id. Without it every person is a company of their own, as in an app for single people."""
     join: str | None = None
+    check: str | None = None
+    """Whether the person has the role now, with yes or no. Some apps have a trigger that silently keeps it from being changed."""
     leave: str | None = None
     clean: str | None = None
     """Removes a company, if its table is not among [tables]."""
@@ -206,7 +210,7 @@ class Policy(Part):
 
         for name, table in self.tables.items():
             where = f"tables.{name}"
-            if not re.fullmatch(f"{IDENTIFIER}\\.{IDENTIFIER}", name):
+            if not re.fullmatch(f"{SCHEMA}\\.{IDENTIFIER}", name):
                 found.append(f"{where}: write the schema too, such as public.{name.rpartition('.')[2] or 'invoices'}")
             if table.belongs_to is not None and table.belongs_to not in self.roles:
                 found.append(f'{where}.belongs_to: there is no role "{table.belongs_to}"')
@@ -222,13 +226,15 @@ class Policy(Part):
             if "{" not in bucket.path:
                 found.append(f'files.{name}.path: name the folder of a company, such as "{{company}}/{{mark}}.txt"')
         for name, function in self.functions.items():
-            if not re.fullmatch(f"{IDENTIFIER}\\.{IDENTIFIER}", name):
+            if not re.fullmatch(f"{SCHEMA}\\.{IDENTIFIER}", name):
                 found.append(f"functions.{name}: write the schema too, such as public.{name}")
             people(f"functions.{name}.call", function.call, "")
         if self.assistant and self.assistant.tools and not self.assistant.door:
             found.append('assistant: "tools" need a "door", the address of the MCP server')
         for name, tool in (self.assistant.tools if self.assistant else {}).items():
             people(f"assistant.tools.{name}.call", tool.call, "")
+        if "{mark}" not in self.setup.email or self.setup.email.count("@") != 1:
+            found.append('setup.email: write an address with the place "{mark}", such as "{mark}@example.com"')
         if self.setup.company and not self.setup.join:
             found.append('setup: "company" needs "join", or nobody belongs to it')
         made = [value for table in self.tables.values() for value in (table.row or {}).values()]

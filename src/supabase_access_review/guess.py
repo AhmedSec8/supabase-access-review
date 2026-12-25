@@ -8,16 +8,26 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
 import psycopg
-from psycopg.types.json import Jsonb
 
 from .policy import PLACE, Setup, has_place
 from .rows import ACCOUNTS, NOT_OURS, USER_LIKE, adapted, quoted
 
-ROLE_LIKE = re.compile(r"(^|_)(role|type|level|kind)$|Role$")
+ROLE_LIKE = re.compile(r"(^|_)(role|type|level|kind|rank|position)$|Role$")
+ROLE_KEY = re.compile(r"(^|_)role(_?(id|key|name|slug|code))?$|[rR]oleId$")
+ROLE_WORDS = re.compile(
+    r"^(super|co)?[ _-]?(admin\w*|owner|manager|moderator|editor|member|user|staff|employee|worker|teacher|student|parent|viewer|guest|customer|client|support|coach|captain|player"
+    r"|doctor|nurse|patient|boss|head|lead|agent|author|writer|reader|buyer|seller|vendor|driver|host|organi[sz]er|operator|supervisor|director|accountant)$",
+    re.IGNORECASE,
+)
+"""How roles are usually called. A column that is only a "kind" of something has to have one of these."""
+ORDINARY = re.compile(r"user|member|customer|client|student|viewer|reader|guest|employee|basic|normal|default|buyer|patient|player|subscriber|child|worker|visitor", re.IGNORECASE)
+"""The role of somebody who has no special one."""
+LABEL = re.compile(r"^(name|key|slug|code|title|label|role|role_name)$", re.IGNORECASE)
 ADMIN_LIKE = re.compile(r"^(?:is_?)?((?:super_?)?(?:admin|administrator|staff|moderator|manager|owner))$", re.IGNORECASE)
 """A column with yes or no that makes somebody more than the others."""
 COMPANY_LIKE = re.compile(r"compan|org|team|tenant|workspace|account|business|agenc|firm|group|club|school|clinic|shop|store|household|famil|customer|client", re.IGNORECASE)
@@ -46,6 +56,10 @@ class Field:
     needed: bool
     """Without a value, a default or a trigger that is known, a row cannot be added."""
     points_to: str | None = None
+    points_at: str | None = None
+    """The column there."""
+    behind: str | None = None
+    """The table with profiles that it points to, if that only stands for the account."""
     choices: list[str] = field(default_factory=list)
     alone: bool = False
     """Part of a unique index, so that a second row needs another value."""
@@ -60,6 +74,10 @@ class Field:
     """Somebody can give it a value."""
     fits: list[Any] = field(default_factory=list)
     """Values that the conditions of the column accept, the best one first."""
+    labels: dict[str, Any] = field(default_factory=dict)
+    """For a role that stands in a table of roles: the key of each there."""
+    label: str = ""
+    """As SQL: how the key of such a role is found by its name."""
 
     @property
     def is_text(self) -> bool:
@@ -76,6 +94,12 @@ class Given:
     table: str
     person: Field
     role: Field
+    without: str | None = None
+    """What people are called here who have no row in this table, if only special people are in it."""
+
+    @property
+    def roles(self) -> list[str]:
+        return [*self.role.choices, *([self.without] if self.without else [])]
 
 
 @dataclass
@@ -91,7 +115,7 @@ class Team:
 
     @property
     def roles(self) -> list[str]:
-        return self.role.choices if self.role else self.given.role.choices if self.given else []
+        return self.role.choices if self.role else self.given.roles if self.given else []
 
 
 OPEN = "has_table_privilege('authenticated', c.oid, 'delete') or has_any_column_privilege('authenticated', c.oid, 'select, insert, update')"
@@ -114,11 +138,12 @@ def tables_of(db: psycopg.Connection[Any]) -> Tables:
         f"where c.relkind in ('r', 'p') and n.nspname !~ '{NOT_OURS}' and exists (select from pg_index i where i.indrelid = c.oid and i.indisprimary) order by 1"
     ).fetchall()
     found = {table: fields(db, table) for (table,) in rows}
-    profiles = {table for table, columns in found.items() for one in columns if one.key and one.points_to == ACCOUNTS}
-    for columns in found.values():
-        for one in columns:
-            if one.points_to in profiles:  # its key is the account, so whoever points to the profile points to the person
-                one.points_to = ACCOUNTS
+    for _ in range(3):  # whoever points to the column of a profile that is the account points to the person
+        for columns in found.values():
+            for one in columns:
+                there = next((other for other in found.get(one.points_to or "", []) if other.name == one.points_at), None)
+                if there and there.points_to == ACCOUNTS and (there.key or there.by_itself):
+                    one.points_to, one.points_at, one.behind = ACCOUNTS, "id", one.points_to
     return found
 
 
@@ -127,8 +152,11 @@ def fields(db: psycopg.Connection[Any], table: str) -> list[Field]:
         """
         select a.attname, quote_ident(a.attname), format_type(a.atttypid, a.atttypmod),
                a.attnotnull and not a.atthasdef and a.attidentity = '' and a.attgenerated = '',
-               (select n.nspname || '.' || f.relname from pg_constraint c join pg_class f on f.oid = c.confrelid join pg_namespace n on n.oid = f.relnamespace
-                where c.conrelid = a.attrelid and c.contype = 'f' and c.conkey = array[a.attnum] limit 1),
+               (select array[n.nspname || '.' || f.relname, x.attname] from pg_constraint c join pg_class f on f.oid = c.confrelid join pg_namespace n on n.oid = f.relnamespace
+                join pg_attribute x on x.attrelid = f.oid and x.attnum = c.confkey[array_position(c.conkey, a.attnum)]
+                where c.conrelid = a.attrelid and c.contype = 'f' and a.attnum = any (c.conkey) and (array_length(c.conkey, 1) = 1  -- or together with others, to the key
+                  or exists (select from pg_index i where i.indrelid = f.oid and i.indisprimary and i.indnkeyatts = 1 and i.indkey[0] = x.attnum))
+                order by array_length(c.conkey, 1) limit 1),
                coalesce((select array_agg(e.enumlabel::text order by e.enumsortorder) from pg_enum e where e.enumtypid = a.atttypid), '{}'),
                coalesce((select array_agg(pg_get_expr(c.conbin, c.conrelid)) from pg_constraint c
                          where c.conrelid = a.attrelid and c.contype = 'c' and c.conkey = array[a.attnum]), '{}'),
@@ -144,11 +172,12 @@ def fields(db: psycopg.Connection[Any], table: str) -> list[Field]:
         [quoted(table)],
     ).fetchall()
     found = []
-    for name, as_sql, kind, needed, points_to, labels, checks, alone, key, by_itself, may_be_empty, writable, base in rows:
+    for name, as_sql, kind, needed, points, labels, checks, alone, key, by_itself, may_be_empty, writable, base in rows:
+        points_to, points_at = points or (None, None)
         if points_to is None and kind == "uuid" and not key and USER_LIKE.search(name):
-            points_to = ACCOUNTS  # many apps leave the key to the accounts away, and call the column by its usual name
+            points_to, points_at = ACCOUNTS, "id"  # many apps leave the key to the accounts away, and call the column by its usual name
         choices = list(labels) or listed_in(checks)
-        one = Field(name, as_sql, kind, needed, points_to, choices, alone, key, by_itself, may_be_empty, base, writable)
+        one = Field(name, as_sql, kind, needed, points_to, points_at, None, choices, alone, key, by_itself, may_be_empty, base, writable)
         one.fits = [*choices] if choices else [] if points_to else fitting(db, one, checks)
         found.append(one)
     return found
@@ -172,7 +201,7 @@ def fitting(db: psycopg.Connection[Any], one: Field, checks: list[str]) -> list[
     for value in usual:
         if len(found) == 3:
             break  # one for the example, one for a second row, and one to change it to
-        sample = value.replace("{mark}", SAMPLE) if isinstance(value, str) else Jsonb(value) if isinstance(value, dict | list) and not one.type.endswith("[]") else value
+        sample = value.replace("{mark}", SAMPLE).replace("{number}", "12345") if isinstance(value, str) else adapted(value, one.type)
         whole = f"and t.{one.sql}::text = %(v)s::text" if one.is_text else ""  # a type with a length would cut it off
         try:
             row = db.execute(f"select coalesce({test}, true) {whole} from (select %(v)s::{one.type} as {one.sql}) t".encode(), {"v": sample}).fetchone()
@@ -196,7 +225,7 @@ def usual_values(one: Field) -> tuple[Any, ...]:
     if kind.startswith("time"):
         return ("18:00", "19:00") if re.search(r"(^|_)(end|until|to|close)", name) else ("10:00", "11:00")
     if kind.startswith(("integer", "bigint", "smallint", "numeric", "real", "double")):
-        return NUMBERS
+        return ("{number}", "-{number}", "{number}2", *NUMBERS) if one.by_itself and one.needed else NUMBERS
     if kind == "uuid":
         return ("00000000-0000-4000-8000-000000000000",)
     if one.is_text:
@@ -253,8 +282,10 @@ def team_of(db: psycopg.Connection[Any], tables: Tables) -> Team | None:
                 if not usual and not re.search(rf"\b{re.escape(company.name)}\b", rules):
                     continue  # such as the country of a person, which gives nobody any rights
                 likely = bool(PEOPLE_LIKE.search(table))
-                role = role_in(db, table, columns) if likely else next((one for one in columns if ROLE_LIKE.search(one.name) and one.choices), None)
-                score = 4 * bool(role and role.choices) + 2 * bool(role) + 2 * likely + 2 * usual + person.by_itself - max(0, len(columns) - 8)
+                role = role_in(db, table, columns, tables)
+                if role is company or (role and not likely and not ROLE_KEY.search(role.name)):
+                    continue
+                score = 4 * bool(role) + 2 * bool(role and role.choices) + 2 * likely + 2 * usual + person.by_itself - max(0, len(columns) - 8)
                 if (role is None or not role.choices) and not (given and likely and given.table != table):
                     continue
                 if score < 2:
@@ -286,22 +317,37 @@ def link_companies(tables: Tables, team: Team) -> None:
 
 
 def given_roles(db: psycopg.Connection[Any], tables: Tables) -> Given | None:
+    """The table that says most clearly who has which role: by its name, by the name of the column, and because the rules ask it."""
+    rules = " ".join(text for text, _ in rules_of(db))
+    best: tuple[int, Given] | None = None
     for table, columns in tables.items():
         person = next((one for one in columns if one.points_to == ACCOUNTS), None)
-        role = role_in(db, table, columns) if person and PEOPLE_LIKE.search(table) else None
-        if person and role and len(role.choices) > 1:
-            return Given(table, person, role)
-    return None
+        role = role_in(db, table, columns, tables) if person and PEOPLE_LIKE.search(table) else None
+        if not person or not role or not role.choices:
+            continue
+        short = table.split(".", 1)[1]
+        # Only special people stand in there, and it is no table in which everybody has a row.
+        special = role.needed and role.type != "boolean" and not any(map(ORDINARY.search, role.choices)) and not re.search(r"profile|people|person|account|^users?$", short)
+        given = Given(table, person, role, "user" if special else None)
+        score = 4 * bool(ROLE_KEY.search(role.name)) + 2 * ("role" in short.lower()) + 2 * bool(re.search(rf"\b{re.escape(short)}\b", rules))
+        if len(given.roles) > 1 and (best is None or score > best[0]):
+            best = (score, given)
+    return best[1] if best else None
 
 
-def role_in(db: psycopg.Connection[Any], table: str, columns: list[Field]) -> Field | None:
+def role_in(db: psycopg.Connection[Any], table: str, columns: list[Field], tables: Tables) -> Field | None:
     """The column that says which role a person has, with the names of the roles, the one with the most rights first where that is known."""
     for one in columns:
+        if one.points_to in tables and ROLE_KEY.search(one.name) and (found := roles_in_table(db, one, tables[str(one.points_to)])):
+            return found
+    for one in columns:
         if ROLE_LIKE.search(one.name) and not one.points_to:
-            if not one.choices and one.is_text:
+            choices = one.choices
+            if not choices and one.is_text:
                 named = words_for_roles(db, table, one)
-                one.choices = [*named, "user"] if len(named) == 1 and named != ["user"] else named
-            if one.choices:
+                choices = [*named, "user"] if len(named) == 1 and named != ["user"] else named
+            if choices and (ROLE_KEY.search(one.name) or any(map(ROLE_WORDS.match, choices))):
+                one.choices = choices
                 return one
     for one in columns:
         if one.type == "boolean" and (what := ADMIN_LIKE.match(one.name)):
@@ -310,13 +356,26 @@ def role_in(db: psycopg.Connection[Any], table: str, columns: list[Field]) -> Fi
     return None
 
 
+def roles_in_table(db: psycopg.Connection[Any], one: Field, columns: list[Field]) -> Field | None:
+    """The roles stand in a table of their own, and people point to them."""
+    key = next((other for other in columns if other.name == one.points_at), None)
+    label = next((other for other in columns if other.is_text and LABEL.match(other.name)), key if key and key.is_text else None)
+    if key is None or label is None or one.points_to is None:
+        return None
+    rows = db.execute(f"select {label.sql}, {key.sql} from {quoted(one.points_to)} order by {key.sql} limit 20".encode()).fetchall()
+    one.labels = {str(name): value if isinstance(value, int) else str(value) for name, value in rows}
+    one.choices = sorted(one.labels, key=lambda name: bool(ORDINARY.search(name)))
+    one.label = f"(select {key.sql} from {named(one.points_to)} where {label.sql} = {{role}})"
+    return one if one.choices else None
+
+
 def roles_in_token(db: psycopg.Connection[Any]) -> tuple[str, list[str]] | None:
     """Some apps write the role into app_metadata, from where it gets into the token. Then only the rules tell which ones there are."""
     text = " ".join(one for one, _ in rules_of(db))
     found = re.findall(rf"""app_metadata'(?:::text)?\)*\s*->>\s*'(\w+)'(?:::text)?\)*(?:::\w+)?\s*{COMPARED}""", text, re.IGNORECASE)
     for field_name in dict.fromkeys(name for name, _ in found if ROLE_LIKE.search(name)):
         named = list(dict.fromkeys(word for name, words in found if name == field_name for word in re.findall(r"'([^']+)'", words)))
-        return field_name, [*named, "user"] if len(named) == 1 and named != ["user"] else named
+        return field_name, named if any(map(ORDINARY.search, named)) else [*named, "user"]
     return None
 
 
@@ -342,34 +401,46 @@ def from_a_list(db: psycopg.Connection[Any], table: str, other_than: Any = None)
     return None if row is None else row[0] if isinstance(row[0], int) else str(row[0])
 
 
-def accepted(db: psycopg.Connection[Any], table: str, columns: list[Field], values: dict[str, Any]) -> dict[str, Any]:
+def accepted(db: psycopg.Connection[Any], table: str, columns: list[Field], values: dict[str, Any], team: Team | None = None, known: Collection[str] = ()) -> dict[str, Any]:
     """
-    The row, with more in it if the database wants that, such as a short name for every company that is no single person. It is
-    tried in a transaction of which nothing stays. That the rows it points to are not there yet does not matter here.
+    The row, with more in it if the database wants that, such as a short name for every company that is no single person, or
+    another person where nobody may deal with themselves. It is tried in a transaction of which nothing stays. That the rows it
+    points to are not there yet does not matter here.
     """
-    left = [one for one in columns if one.writable and not one.key and not one.points_to and one.name not in values and one.fits]
-    texts = {one.name: one.fits[0] for one in left if one.is_text}
     kinds = {one.name: one for one in columns}
-    for more in ({}, texts, {one.name: one.fits[0] for one in left}):
-        row = {**values, **more}
-        filled = [adapted(standing_in(kinds[column], value), kinds[column].type) for column, value in row.items()]
-        query = f"insert into {quoted(table)} ({', '.join(kinds[column].sql for column in row)}) values ({', '.join(['%s'] * len(row))})".replace("%", "%%").replace("%%s", "%s")
-        try:
-            with db.transaction(force_rollback=True):
-                db.execute("select set_config('request.jwt.claims', %s, true)", [json.dumps({"sub": str(uuid.uuid4()), "role": "authenticated"})])
-                db.execute(query.encode(), filled)
-        except psycopg.errors.ForeignKeyViolation:
+    left = [one for one in columns if one.writable and not one.key and one.name not in values]
+    plain = {one.name: one.fits[0] for one in left if one.fits and not one.points_to}
+    texts = {one.name: one.fits[0] for one in left if one.fits and not one.points_to and one.is_text}
+    links = {one.name: value_for(one, team) for one in left if one.points_to and (one.points_to in known or one.points_to == ACCOUNTS)}
+    people = [column for column in values if kinds[column].points_to == ACCOUNTS]
+    beside: list[dict[str, Any]] = [{}, {people[1]: "{colleague}"}] if len(people) > 1 else [{}]
+    without = [{one: value for one, value in values.items() if one != column} for column in reversed(values) if not kinds[column].needed]
+    less = [row for row in without if any(map(has_place, row.values()))]  # such as the cart of a person or of a guest, but not of both
+    for base, more in [(values, {}), *((row, {}) for row in less), (values, texts), (values, plain), *((values, {column: value}) for column, value in {**links, **plain}.items())]:
+        for other in beside:
+            row = {**base, **more, **{column: value for column, value in other.items() if column in base}}
+            filled = [adapted(standing_in(kinds[column], value), kinds[column].type) for column, value in row.items()]
+            names = ", ".join(kinds[column].sql.replace("%", "%%") for column in row)
+            query = f"insert into {quoted(table).replace('%', '%%')} ({names}) values ({', '.join(['%s'] * len(row))})"
+            try:
+                with db.transaction(force_rollback=True):
+                    db.execute("select set_config('request.jwt.claims', %s, true)", [json.dumps({"sub": str(uuid.uuid4()), "role": "authenticated"})])
+                    db.execute(query.encode(), filled)
+            except psycopg.errors.ForeignKeyViolation:
+                return row
+            except psycopg.Error:
+                continue
             return row
-        except psycopg.Error:
-            continue
-        return row
     return values
 
 
 def standing_in(one: Field, value: Any) -> Any:
     if not isinstance(value, str) or not has_place(value):
         return value
-    return value.replace("{mark}", SAMPLE) if "{mark}" in value else str(uuid.uuid4()) if one.type == "uuid" else SAMPLE if one.is_text else 0
+    if "{mark}" in value or "{number}" in value:
+        return value.replace("{mark}", SAMPLE).replace("{number}", "12345")
+    # The same place stands for the same thing, so that a condition on two columns is really tried.
+    return str(uuid.uuid5(uuid.NAMESPACE_OID, value)) if one.type == "uuid" or one.is_text else sum(map(ord, value))
 
 
 def with_parents(db: psycopg.Connection[Any], tables: Tables, wanted: set[str]) -> set[str]:
@@ -400,6 +471,9 @@ def as_sql(value: Any) -> str:
     if isinstance(value, str) and "{mark}" in value:
         before, _, after = value.partition("{mark}")
         return f"'{before}' || {{mark}} || '{after}'"
+    if isinstance(value, str) and "{number}" in value:
+        before, _, after = value.partition("{number}")
+        return f"('{before}' || {{number}}::text || '{after}')::numeric"
     if isinstance(value, bool | int):
         return str(value).lower()
     if isinstance(value, dict | list):
@@ -417,13 +491,15 @@ def insert(table: str, values: dict[str, str]) -> str:
 
 
 def highest(role: Field) -> Any:
-    return True if role.type == "boolean" else role.choices[0]
+    return True if role.type == "boolean" else role.labels[role.choices[0]] if role.labels else role.choices[0]
 
 
-def role_as_sql(role: Field) -> str:
+def role_as_sql(role: Field, without: str | None = None) -> str:
     if role.type == "boolean":
-        return f"{{role}} = '{role.choices[0]}'"
-    return "{role}" + ("" if role.is_text else f"::{role.type}")
+        return f"({{role}} = '{role.choices[0]}')"
+    if role.label:
+        return role.label
+    return (f"nullif({{role}}, '{without}')" if without else "{role}") + ("" if role.is_text else f"::{role.type}")
 
 
 def key_of(columns: list[Field]) -> Field | None:
@@ -438,6 +514,20 @@ def for_setup(one: Field, team: Team, tables: Tables) -> str:
     return as_sql(value_for(one, team))
 
 
+def above_company(db: psycopg.Connection[Any], team: Team, tables: Tables) -> tuple[Field, dict[str, Any], str] | None:
+    """Something that every company needs, such as the clinic of a branch: the column, the row to add, and the text in it that is found again."""
+    for one in tables.get(team.companies, []):
+        if one.needed and one.points_to in tables and one.points_to != team.companies and key_of(tables[str(one.points_to)]):
+            table = str(one.points_to)
+            if from_a_list(db, table) is not None and not COMPANY_LIKE.search(table):
+                continue  # a list, such as countries or plans
+            values = {other.name: value_for(other, None) for other in tables[table] if other.needed}
+            text = next((other.name for other in tables[table] if other.is_text and not other.points_to and other.fits[:1] == ["{mark}"]), None)
+            if text and not any(other.needed and other.points_to not in (None, ACCOUNTS) for other in tables[table]):
+                return one, accepted(db, table, tables[table], values | {text: "{mark}"}), text
+    return None
+
+
 def row_of_company(db: psycopg.Connection[Any], team: Team, tables: Tables) -> dict[str, Any]:
     """What is needed for a company, with a text that is found again."""
     columns = tables[team.companies]
@@ -449,9 +539,17 @@ def row_of_company(db: psycopg.Connection[Any], team: Team, tables: Tables) -> d
 
 
 def give_role(given: Given, columns: list[Field]) -> str:
-    values = {given.person.sql: "{person}", given.role.sql: role_as_sql(given.role)}
+    values = {given.person.sql: "{person}", given.role.sql: role_as_sql(given.role, given.without)}
     values |= {one.sql: as_sql(value_for(one, None)) for one in columns if one.needed and one.sql not in values}
+    if given.without:
+        return f"insert into {named(given.table)} ({', '.join(values)}) select {', '.join(values.values())} where {{role}} <> '{given.without}' on conflict do nothing"
     return insert(given.table, values) + " on conflict do nothing"
+
+
+def has_role(given: Given) -> str:
+    """Whether the person really has it now."""
+    there = f"exists (select from {named(given.table)} where {given.person.sql} = {{person}} and {given.role.sql} = {role_as_sql(given.role, given.without)})"
+    return f"select {{role}} = '{given.without}' or {there}" if given.without else f"select {there}"
 
 
 def setup_of(db: psycopg.Connection[Any], team: Team, tables: Tables) -> Setup:
@@ -460,6 +558,17 @@ def setup_of(db: psycopg.Connection[Any], team: Team, tables: Tables) -> Setup:
         return Setup()
     wanted = row_of_company(db, team, tables)
     company = {one.sql: for_setup(one, team, tables) if one.points_to else as_sql(wanted[one.name]) for one in tables[team.companies] if one.name in wanted}
+    add = f"insert into {named(team.companies)} ({', '.join(company)}) values ({', '.join(company.values())}) returning {key.sql}"
+    clean = f"delete from {named(team.companies)} where {key.sql} = {{company}}"
+    if above := above_company(db, team, tables):
+        column, row, _ = above
+        table, names = str(column.points_to), {one.name: one.sql for one in tables[str(column.points_to)]}
+        its_key = key_of(tables[table])
+        assert its_key is not None
+        company[column.sql] = f"(select {its_key.sql} from above)"
+        first = insert(table, {names[one]: as_sql(value) for one, value in row.items()})
+        add = f"with above as ({first} returning {its_key.sql}) insert into {named(team.companies)} ({', '.join(company)}) select {', '.join(company.values())} returning {key.sql}"
+        clean = f"with gone as ({clean} returning {column.sql}) delete from {named(table)} where {its_key.sql} in (select {column.sql} from gone)"
     join = {team.company.sql: "{company}", team.person.sql: "{person}"}
     if team.role:
         join[team.role.sql] = role_as_sql(team.role)
@@ -474,11 +583,13 @@ def setup_of(db: psycopg.Connection[Any], team: Team, tables: Tables) -> Setup:
         members = f"with given as ({give_role(team.given, tables[team.given.table])}) {members}"
     about = f"where {team.company.sql} = {{company}} and {team.person.sql} = {{person}}"
     keeps_row = team.person.by_itself and team.company.may_be_empty
+    has = f"select exists (select from {named(team.members)} {about} and {team.role.sql} = {role_as_sql(team.role)})" if team.role else has_role(team.given) if team.given else None
     return Setup(
-        company=f"insert into {named(team.companies)} ({', '.join(company)}) values ({', '.join(company.values())}) returning {key.sql}",
+        company=add,
         join=members,
+        check=has,
         leave=f"update {named(team.members)} set {team.company.sql} = null {about}" if keeps_row else f"delete from {named(team.members)} {about}",
-        clean=f"delete from {named(team.companies)} where {key.sql} = {{company}}",
+        clean=clean,
     )
 
 
@@ -488,8 +599,9 @@ def setup_for(given: Given, columns: list[Field]) -> Setup:
     if given.person.by_itself:
         join = join.removesuffix("do nothing") + f"({given.person.sql}) do update set {given.role.sql} = excluded.{given.role.sql}"
         back = None if given.role.needed else f"update {named(given.table)} set {given.role.sql} = default where {given.person.sql} = {{person}}"
-        return Setup(join=join, leave=back)
-    return Setup(join=join, leave=f"delete from {named(given.table)} where {given.person.sql} = {{person}} and {given.role.sql} = {role_as_sql(given.role)}")
+        return Setup(join=join, check=has_role(given), leave=back)
+    leave = f"delete from {named(given.table)} where {given.person.sql} = {{person}} and {given.role.sql} = {role_as_sql(given.role, given.without)}"
+    return Setup(join=join, check=has_role(given), leave=leave)
 
 
 def setup_in_token(field_name: str) -> Setup:
@@ -507,8 +619,9 @@ def in_order(tables: Tables) -> list[str]:
         if table in found or table in way or table not in tables:
             return
         for one in tables[table]:
-            if one.points_to:
-                add(one.points_to, (*way, table))
+            for above in (one.points_to, one.behind):
+                if above:
+                    add(above, (*way, table))
         found.append(table)
 
     for table in tables:

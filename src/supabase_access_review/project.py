@@ -211,7 +211,11 @@ class Project:
         body = {"email": email, "password": password, "email_confirm": True, "app_metadata": marks, "user_metadata": says}
         answer = self.as_owner("POST", "/auth/v1/admin/users", json=body)
         if answer.status_code >= 300:
-            wants = ". The app does something of its own for a new account. Write what it wants to know under setup.account" if answer.status_code >= 500 else ""
+            wants = (
+                ". The app does something of its own for a new account. Write what it wants to know under setup.account, or an address that it accepts under setup.email"
+                if answer.status_code >= 500
+                else ""
+            )
             raise ProjectError(f"No account could be added for the review: {told(answer)}{wants}")
         person: str = answer.json()["id"]
         return person

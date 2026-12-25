@@ -10,7 +10,7 @@ import psycopg
 import pytest
 
 from supabase_access_review import demo
-from supabase_access_review.attempts import is_constraint
+from supabase_access_review.attempts import is_constraint, is_in
 from supabase_access_review.draft import beginning, draft
 from supabase_access_review.policy import PolicyError, load
 from supabase_access_review.project import Keys, Project, ProjectError, why_not_connected
@@ -65,13 +65,27 @@ def test_the_same_value_proves_nothing() -> None:
         ({"code": "23502", "message": 'null value in column "a" of relation "log" violates not-null constraint'}, False),
         ({"code": "23514", "message": "last_manager"}, False),  # raised by a trigger, which may be the check of permissions itself
         ({"code": "42501", "message": 'new row violates row-level security policy for table "t"'}, False),
-        ({"code": "23503", "message": 'update or delete on table "t" violates foreign key constraint "items_t_fkey" on table "items"'}, False),
+        ({"code": "23503", "message": 'update or delete on table "t" violates foreign key constraint "items_t_fkey" on table "items"'}, True),
+        ({"code": "23503", "message": 'insert or update on table "log" violates foreign key constraint "log_t_fkey"'}, False),
         ([], False),
     ],
 )
 def test_a_constraint_means_that_the_rules_had_let_it_through(body: Any, through: bool) -> None:
     assert is_constraint(httpx.Response(400, json=body), "public.t", frozenset({"t_status_check", "t_pkey"})) is through
-    assert is_constraint(httpx.Response(400, json=body), "public.t", frozenset({"t_status_check", "t_pkey"}), removing=True) is (through or "foreign key" in str(body))
+    assert is_constraint(httpx.Response(400, json=body), "public.t", frozenset({"t_status_check", "t_pkey"}), removing=True) is through
+
+
+def test_removing_what_others_hang_on() -> None:
+    """The row had got as far as that something else would have gone with it, and there it was held."""
+    body = {"code": "23503", "message": 'update or delete on table "items" violates foreign key constraint "lines_items_fkey" on table "lines"'}
+    assert is_constraint(httpx.Response(409, json=body), "public.t", frozenset(), removing=True)
+    assert not is_constraint(httpx.Response(409, json=body), "public.t", frozenset())
+
+
+def test_a_short_number_is_only_found_as_a_whole() -> None:
+    assert is_in("5", '[{"id":5}]')
+    assert not is_in("5", '[{"id":1500}]')
+    assert is_in("review-0a1b2c3d-one", "Invoices:\\nreview-0a1b2c3d-one-2")
 
 
 def test_what_nobody_has_written_down() -> None:

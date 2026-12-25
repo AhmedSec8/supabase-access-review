@@ -2,8 +2,8 @@
 The rows of the review: which they are, how they were at the start, and how they are put back and removed.
 
 A review works in a database with other people's data. So before it adds anything, it writes down the keys of all rows that are
-there, in tables that belong to its own connection and are gone with it. A row from that list is never removed, whatever the
-file says and whatever a function of the app has done to it.
+there, and what stands in them, in tables that belong to its own connection and are gone with it. A row from that list is never
+removed, whatever the file says. If the app gives one to the review, such as the next free invitation, it is given back.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +30,8 @@ Signs = Callable[[str], list[sql.Composable]]
 ACCOUNTS = "auth.users"
 USER_LIKE = re.compile(r"^(user|owner|author|creator|auth|auth_user)_?id$|^(created|owned|added|uploaded)_?by(_?id)?$|^(uid|user|owner|author|creator)$", re.IGNORECASE)
 """How a column is usually called that names an account. Many apps do not tell the database that it does."""
+MANY = 50_000
+"""Of a table with more rows than this only the keys are remembered."""
 NOT_OURS = "^(auth|storage|realtime|vault|extensions|net|cron|graphql|graphql_public|pgbouncer|information_schema|pg_.*|pgsodium.*|supabase_.*|_.*)$"
 
 
@@ -40,6 +43,7 @@ class Column:
     """Somebody can give it a value."""
     stored: bool
     """It is no result of the others."""
+    may_be_empty: bool = True
 
 
 @dataclass
@@ -77,7 +81,11 @@ class Rows:
         self.shapes = {table: shapes[table] for table in self.listed}
         self._add_what_hangs_on_them(db)
         self.start: State = {}
-        self._asks: dict[bool, bytes] = {}
+        self.taken: set[tuple[str, str]] = set()
+        """Rows that were there before and that belong to somebody or something of the review now, as of the last look."""
+        self.aside: dict[str, Shape] = {}
+        """Other tables of the app. A trigger can change them too."""
+        self._ask: bytes = b""
 
     def _add_what_hangs_on_them(self, db: psycopg.Connection[Any]) -> None:
         """Tables that point to one in the file or to an account. The app writes there by itself, and removing a row reaches them."""
@@ -107,15 +115,34 @@ class Rows:
 
     # What was there before ----------------------------------------------------------------------------------------------------
 
-    def remember(self, db: psycopg.Connection[Any]) -> None:
-        for table, form in self.shapes.items():
+    def remember(self, db: psycopg.Connection[Any], *, everything: bool) -> None:
+        """
+        The keys of all rows, and all that stands in them where the table is not too large for that. Besides its own tables these
+        are the ones that they point to, and with [everything] all others of the app.
+        """
+        if everything and not self.aside:
+            for (table,) in db.execute(
+                "select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and not c.relispartition "
+                "and n.nspname !~ %s and exists (select from pg_index i where i.indrelid = c.oid and i.indisprimary) order by 1",
+                [NOT_OURS],
+            ).fetchall():
+                if table not in self.shapes:
+                    self.aside[table] = shape(db, table)
+        if not everything and not self.aside:
+            for parent, found in self.links.items():
+                if parent not in self.shapes and not re.match(NOT_OURS, parent.split(".", 1)[0]) and any(link.table in self.shapes for link in found):
+                    with suppress(ProjectError):  # without a primary key
+                        self.aside[parent] = shape(db, parent)
+        for table, form in {**self.shapes, **self.aside}.items():
             before = self._before(table)
+            count = db.execute(sql.SQL("select count(*) from (select from {} limit {}) x").format(name(table), MANY + 1)).fetchone()
+            whole = sql.SQL("to_jsonb(t)::text" if count and count[0] <= MANY else "null::text")
             db.execute(sql.SQL("drop table if exists pg_temp.{}").format(before))
-            db.execute(sql.SQL("create temp table {} as select {} as key from {} t").format(before, key_text(form.key), name(table)))
+            db.execute(sql.SQL("create temp table {} as select {} as key, {} as row from {} t").format(before, key_text(form.key), whole, name(table)))
             db.execute(sql.SQL("create index on pg_temp.{} using hash (key)").format(before))
 
     def _before(self, table: str) -> sql.Identifier:
-        return sql.Identifier(f"review_before_{list(self.shapes).index(table)}")
+        return sql.Identifier(f"review_before_{[*self.shapes, *self.aside].index(table)}")
 
     def _was_there(self, table: str) -> sql.Composable:
         return sql.SQL("exists (select from pg_temp.{} b where b.key = {})").format(self._before(table), key_text(self.shapes[table].key))
@@ -148,7 +175,8 @@ class Rows:
         All rows of the review, as one list for each table that can be used below: ours_0, ours_1, ... A row is in it by its signs,
         or because it hangs on one that is in the list of another table and is new. In each stand the columns that others point to,
         the key and the whole row as text, and whether it was there before. Nobody knows that ([remembered]) after an earlier
-        review that has ended without cleaning up.
+        review that has ended without cleaning up. Then a row that can be without the other one is not in the list for that: it
+        may be somebody else's, and the app had only given it to the review.
         """
         lists, done = [], set()
         for table in self._in_order():
@@ -157,7 +185,7 @@ class Rows:
             wanted = {*self.shapes[table].key, *(column for link in self.links.get(table, []) for column in link.points_to)}
             for parent, found in self.links.items():
                 for link in found:
-                    if link.table != table or parent not in self.shapes:
+                    if link.table != table or parent not in self.shapes or (not remembered and self._can_let_go(link)):
                         continue
                     if parent == table:
                         itself = link if len(link.columns) == 1 else itself
@@ -189,29 +217,34 @@ class Rows:
     def _list(self, table: str) -> sql.Identifier:
         return sql.Identifier(f"ours_{list(self.shapes).index(table)}")
 
-    def _ask(self, db: psycopg.Connection[Any], *, before: bool) -> State:
-        """All tables in one question."""
-        if before not in self._asks and self.shapes:
-            parts = [
-                sql.SQL("select {}, review_key, review_row from {} where {} review_before").format(sql.Literal(table), self._list(table), sql.SQL("" if before else "not"))
-                for table in self.shapes
-            ]
-            self._asks[before] = (self._ours(self.signs) + sql.SQL(" ") + sql.SQL(" union all ").join(parts)).as_bytes(db)
-        found: State = {table: {} for table in self.shapes}
-        for table, key, row in db.execute(self._asks[before]).fetchall() if self.shapes else []:
-            found[table][key] = row
-        return found
+    def _can_let_go(self, link: Link) -> bool:
+        empty = {column.name for column in self.shapes[link.table].columns if column.may_be_empty}
+        return bool(empty & set(link.columns))
 
     def forget_how(self) -> None:
         """The signs have changed, because something has been added."""
-        self._asks = {}
+        self._ask = b""
 
     def now(self, db: psycopg.Connection[Any]) -> State:
-        return self._ask(db, before=False)
+        """All rows of the review, and in [taken] those of others that belong to it at the moment. All tables in one question."""
+        found: State = {table: {} for table in self.shapes}
+        self.taken = set()
+        if not self.shapes:
+            return found
+        if not self._ask:
+            parts = [sql.SQL("select {}, review_key, review_row, review_before from {}").format(sql.Literal(table), self._list(table)) for table in self.shapes]
+            self._ask = (self._ours(self.signs) + sql.SQL(" ") + sql.SQL(" union all ").join(parts)).as_bytes(db)
+        for table, key, row, before in db.execute(self._ask).fetchall():
+            if before:
+                self.taken.add((table, key))
+            else:
+                found[table][key] = row
+        return found
 
     def of_others(self, db: psycopg.Connection[Any]) -> set[tuple[str, str]]:
         """Rows that were there before and that somebody has given to the review, such as the next free task."""
-        return {(table, key) for table, rows in self._ask(db, before=True).items() for key in rows}
+        self.now(db)
+        return self.taken
 
     # Putting back and removing ----------------------------------------------------------------------------------------------------
 
@@ -222,26 +255,86 @@ class Rows:
                 form, there = self.shapes[table], now[table]
                 gone = [key for key in there if key not in rows] + [key for key, row in rows.items() if key in there and there[key] != row]
                 self._drop(db, table, gone)
-                stored = sql.SQL(", ").join(sql.Identifier(column.name) for column in form.columns if column.stored)
                 for key, row in rows.items():
                     if there.get(key) != row:
-                        db.execute(
-                            sql.SQL("insert into {0} ({1}) overriding system value select {1} from jsonb_populate_record(null::{0}, {2}::jsonb)").format(
-                                name(table), stored, sql.Literal(row)
-                            )
-                        )
+                        self._write(db, table, form, row)
+        self.give_back(db, self.taken)
         if self.now(db) != self.start:
             raise ProjectError("The rows of the review could not be put back after an attempt. The project is no longer as it was at the start")
 
+    @staticmethod
+    def _write(db: psycopg.Connection[Any], table: str, form: Shape, row: str) -> None:
+        stored = sql.SQL(", ").join(sql.Identifier(column.name) for column in form.columns if column.stored)
+        query = sql.SQL("insert into {0} ({1}) overriding system value select {1} from jsonb_populate_record(null::{0}, {2}::jsonb)")
+        db.execute(query.format(name(table), stored, sql.Literal(row)))
+
+    def held(self, db: psycopg.Connection[Any], people: list[str]) -> set[str]:
+        """Who of them still has a row of others. Removing the account could remove that as well."""
+        self.now(db)
+        found = set()
+        for table, key in self.taken:
+            row = db.execute(sql.SQL("select to_jsonb(t)::text from {} t where {} = {}").format(name(table), key_text(self.shapes[table].key), sql.Literal(key))).fetchone()
+            found |= {person for person in people if row and person in row[0]}
+        return found
+
+    def give_back(self, db: psycopg.Connection[Any], only: Iterable[tuple[str, str]] | None = None) -> list[str]:
+        """
+        Rows of others as they were at the start. With [only] these, else all in which something is different now. Says which
+        could not be put back.
+        """
+        failed = []
+        keys: dict[str, list[str]] = {table: [] for table in ([*self.shapes, *self.aside] if only is None else [])}
+        for table, key in only or ():
+            keys.setdefault(table, []).append(key)
+        for table, some in keys.items():
+            form = self.shapes.get(table) or self.aside[table]
+            query = sql.SQL(
+                "select b.key, b.row, t is null from pg_temp.{} b left join {} t on {} = b.key where b.row is not null and to_jsonb(t)::text is distinct from b.row{}"
+            ).format(self._before(table), name(table), key_text(form.key), sql.SQL("" if only is None else " and b.key = any ({})").format(sql.Literal(some)))
+            different = db.execute(query).fetchall()
+            try:
+                with db.transaction():
+                    db.execute("set local session_replication_role = replica")
+                    self._drop(db, table, [key for key, _, gone in different if not gone])
+                    for _, row, _ in different:
+                        self._write(db, table, form, row)
+            except psycopg.Error:
+                failed.append(f"{len(different)} rows in {table} are no longer as they were")
+        return failed
+
+    def borrowed(self, db: psycopg.Connection[Any]) -> list[str]:
+        """
+        Rows of others that a row of the review points to, such as a time slot, and that are different now. A trigger of the app
+        may count there. On a project that others work with nobody knows who it was, so this is only told.
+        """
+        found = []
+        for parent, links_to in self.links.items():
+            if parent not in self.shapes and parent not in self.aside:
+                continue
+            tests = []
+            for link in links_to:
+                rows = [json.loads(row) for row in self.start.get(link.table, {}).values()]
+                tests += [one_row(dict(zip(link.points_to, values, strict=True))) for one in rows if None not in (values := [one[column] for column in link.columns])]
+            if not tests:
+                continue
+            form = self.shapes.get(parent) or self.aside[parent]
+            query = sql.SQL("select count(*) from {} t join pg_temp.{} b on b.key = {} where ({}) and b.row is not null and to_jsonb(t)::text <> b.row")
+            count = db.execute(query.format(name(parent), self._before(parent), key_text(form.key), sql.SQL(" or ").join(tests))).fetchone()
+            if count and count[0]:
+                found.append(f"{count[0]} rows in {parent} that the review only pointed to are different now. A trigger of the app or somebody else has changed them")
+        return found
+
     def _drop(self, db: psycopg.Connection[Any], table: str, keys: Iterable[str]) -> None:
-        columns, wanted = self.shapes[table].key, list(keys)
+        columns, wanted = (self.shapes.get(table) or self.aside[table]).key, list(keys)
         for some in (wanted[start : start + 100] for start in range(0, len(wanted), 100)):
             rows = [one_row(dict(zip(columns, json.loads(key, parse_int=str, parse_float=str), strict=True))) for key in some]
             db.execute(sql.SQL("delete from {} t where {}").format(name(table), sql.SQL(" or ").join(rows)))
 
-    def remove(self, db: psycopg.Connection[Any]) -> list[str]:
-        """Everything of this review. Says what is still there."""
-        self._let_go(db)
+    def remove(self, db: psycopg.Connection[Any], people: list[str]) -> None:
+        """Everything of this review. What is still in [taken] afterwards could not be given back."""
+        self.now(db)
+        self.give_back(db, self.taken)
+        self._let_go(db, self.signs, people, remembered=True)
         for _ in range(5):  # what hangs on something that hangs on something ...
             now = self.now(db)
             if not any(now.values()):
@@ -250,36 +343,53 @@ class Rows:
                 db.execute("set local session_replication_role = replica")
                 for table, rows in now.items():
                     self._drop(db, table, rows)
-        kept = self._ask(db, before=True)
-        return [f"{len(rows)} rows in {table} that were there before, and that the app has given to the review" for table, rows in kept.items() if rows]
 
-    def _let_go(self, db: psycopg.Connection[Any]) -> None:
-        """Rows of others that point to one of ours and may be empty there: what the database itself would do."""
-        ours = self._ours(self.signs) if self.shapes else sql.SQL("")
+    def _let_go(self, db: psycopg.Connection[Any], signs: Signs, people: list[str], *, remembered: bool) -> list[str]:
+        """
+        Rows of others that point to a row or to an account of the review and can be without it. They are not removed with it,
+        whatever the app would do with them.
+        """
+        told = []
+        ours = self._ours(signs, remembered=remembered)
         for parent, found in self.links.items():
             for link in found:
-                if link.when_removed != "n" or link.table not in self.shapes or parent not in self.shapes:
-                    continue
-                parts = sql.SQL(", ").join(sql.SQL("{} = null").format(sql.Identifier(column)) for column in link.columns)
-                query = sql.SQL("{} update {} t set {} where ({}) in (select {} from {} t where not t.review_before) and {}")
-                query_of_link = query.format(ours, name(link.table), parts, columns_of(link.columns), columns_of(link.points_to), self._list(parent), self._was_there(link.table))
-                try:
-                    with db.transaction():
-                        db.execute("set local session_replication_role = replica")
-                        db.execute(query_of_link)
-                except psycopg.errors.NotNullViolation:
-                    continue  # told with the others at the end
+                if link.table in self.shapes and parent in self.shapes and self._can_let_go(link):
+                    above = sql.SQL("select {} from {} t where not t.review_before").format(columns_of(link.points_to), self._list(parent))
+                    told += self._set_free(db, ours, link.table, link.columns, sql.SQL("({}) in ({})").format(columns_of(link.columns), above), remembered=remembered)
+        for table, form in self.shapes.items():
+            for column in form.columns:
+                if people and column.name in form.people and column.may_be_empty:
+                    told += self._set_free(db, ours, table, (column.name,), among(column.name, people, column.type), remembered=remembered)
+        return told
 
-    def remove_earlier(self, db: psycopg.Connection[Any], signs: Signs) -> None:
-        """What carries the mark of a review that was killed, and what hangs on it. What was only given to its accounts is left to the app."""
+    def _set_free(self, db: psycopg.Connection[Any], ours: sql.Composed, table: str, columns: tuple[str, ...], test: sql.Composable, *, remembered: bool) -> list[str]:
+        form = self.shapes[table]
+        empty = [column.name for column in form.columns if column.may_be_empty and column.name in columns]
+        parts = sql.SQL(", ").join(sql.SQL("{} = null").format(sql.Identifier(column)) for column in empty)
+        theirs = self._was_there(table) if remembered else sql.SQL("({}) not in (select {} from {} t)").format(columns_of(form.key), columns_of(form.key), self._list(table))
+        try:
+            with db.transaction():
+                db.execute("set local session_replication_role = replica")
+                count = db.execute(sql.SQL("{} update {} t set {} where {} and {}").format(ours, name(table), parts, test, theirs)).rowcount
+        except psycopg.errors.IntegrityError:
+            return [f"rows in {table} that belong to an earlier review or were given to it"]
+        return [f"{count} rows in {table} belonged to a review that was stopped. They belong to nobody now"] if count else []
+
+    def remove_earlier(self, db: psycopg.Connection[Any], signs: Signs, people: list[str]) -> list[str]:
+        """
+        What carries the mark of a review that was killed, and what cannot be without it. All else that points to it is set free,
+        because it may be somebody else's.
+        """
         if not self.shapes:
-            return
+            return []
+        told = self._let_go(db, signs, people, remembered=False)
         ours = self._ours(signs, remembered=False)
         for table in reversed(self._in_order()):
             key = self.shapes[table].key
             with db.transaction():
                 db.execute("set local session_replication_role = replica")
                 db.execute(sql.SQL("{} delete from {} t where ({}) in (select {} from {} t)").format(ours, name(table), columns_of(key), columns_of(key), self._list(table)))
+        return told
 
     def traces(self, db: psycopg.Connection[Any], words: list[str], *, everywhere: bool) -> list[str]:
         """Looks through the tables of the app for anything of the review that no key leads to."""
@@ -323,7 +433,7 @@ def shape(db: psycopg.Connection[Any], table: str) -> Shape:
         raise ProjectError(f"tables.{table}: there is no such table")
     oid, protected, kind, as_asker = row
     columns = db.execute(
-        "select attname, format_type(atttypid, atttypmod), attgenerated = '' and attidentity <> 'a', attgenerated = '' from pg_attribute "
+        "select attname, format_type(atttypid, atttypmod), attgenerated = '' and attidentity <> 'a', attgenerated = '', not attnotnull from pg_attribute "
         "where attrelid = %s and attnum > 0 and not attisdropped order by attnum",
         [oid],
     ).fetchall()
@@ -389,12 +499,6 @@ def key_text(key: list[str]) -> sql.Composable:
 
 def quoted(table: str) -> str:
     return ".".join('"' + part.replace('"', '""') + '"' for part in table.split(".", 1))
-
-
-def values_of(row: str) -> set[str]:
-    """What stands in the fields of a row, as text."""
-    fields: dict[str, Any] = json.loads(row)
-    return {str(value) for value in fields.values() if value is not None}
 
 
 def adapted(value: Any, kind: str = "") -> Any:
