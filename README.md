@@ -8,7 +8,7 @@ You write down who may do what, in one short file. The review makes two companie
 
 ![Report: do not launch yet](docs/images/report-en.png)
 
-Sample reports from real runs: [with four rules changed on purpose](docs/sample/before/report.html), and [after the repair](docs/sample/after/report.html). Download one and open it in a browser.
+Sample reports from real runs, which open in your browser: [with four rules changed on purpose](https://ahmedsec8.github.io/reports/supabase-before.html#en), and [after the repair](https://ahmedsec8.github.io/reports/supabase-after.html#en).
 
 ## Try it
 

@@ -10,7 +10,7 @@
 
 ![التقرير: لا تطلق التطبيق بعد](docs/images/report-ar.png)
 
-تقريران من تشغيل حقيقي: [بعد تغيير أربع قواعد عن قصد](docs/sample/before/report.html)، و[بعد الإصلاح](docs/sample/after/report.html). نزّل أحدهما وافتحه في المتصفح.
+تقريران من تشغيل حقيقي، يُفتحان في المتصفح مباشرة: [بعد تغيير أربع قواعد عن قصد](https://ahmedsec8.github.io/reports/supabase-before.html#ar)، و[بعد الإصلاح](https://ahmedsec8.github.io/reports/supabase-after.html#ar).
 
 ## جرّبه
 
