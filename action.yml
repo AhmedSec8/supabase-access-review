@@ -1,5 +1,5 @@
 name: Supabase access review
-description: Starts your migrations on a Supabase in the runner, tries who can reach what, and keeps a report in English and Arabic.
+description: "Supabase security review: tests RLS, roles, storage and AI assistants as every kind of user. Report in English and Arabic."
 branding: { icon: users, color: blue }
 
 inputs:

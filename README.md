@@ -97,7 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AhmedSec8/supabase-access-review@v0.1.0
+      - uses: AhmedSec8/supabase-access-review@v0.1.1
         with:
           policy: access.yaml
 ```
