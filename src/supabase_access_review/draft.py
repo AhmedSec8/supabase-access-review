@@ -43,7 +43,7 @@ from .guess import (
     whose,
     with_parents,
 )
-from .policy import SELF, PlainLoader, Policy, PolicyError, Sessions, Setup, Table, Words, has_place, read
+from .policy import ANYONE, SELF, SIGNED_IN, PlainLoader, Policy, PolicyError, Sessions, Setup, Table, Words, has_place, read
 from .project import Caller, Project, ProjectError, undisturbed
 from .review import tasks
 from .rows import ACCOUNTS, NOT_OURS, quoted
@@ -248,6 +248,11 @@ def callable_things(db: psycopg.Connection[Any], schemas: list[str]) -> list[str
     return [*(f"table {table} (it has no primary key, so it can only stand under leave_out)" for (table,) in no_key), *(one for (one,) in [*views, *functions, *buckets])]
 
 
+def bare(thing: str) -> str:
+    """The name that leave_out knows a thing by."""
+    return re.sub(r"^(?:table|view|bucket) | ?\(.*$", "", thing)
+
+
 def signing_out_ends(stage: Stage, tables: dict[str, Table]) -> bool:
     """Whether a token from before opens nothing any more. Supabase alone lets it work until it expires."""
     role = next(iter(stage.policy.roles))
@@ -364,6 +369,33 @@ def indented(data: dict[str, Any], by: int = 2) -> str:
     return "".join(lines)
 
 
+WIDE = {ANYONE: "the whole internet, without signing in", SIGNED_IN: "everybody who opens an account"}
+ACTIONS = ("read", "add", "change", "remove")
+
+
+def widest(value: Any) -> str | None:
+    """Whether a line lets in more than the people of the app, and whom."""
+    listed = [one for who in value.values() for one in who] if isinstance(value, dict) else value
+    return next((one for one in WIDE if one in listed), None)
+
+
+def wide_open(tables: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
+    """What is open today to more than the people of the app: for whom, which table, and what they can do there."""
+    found: dict[str, dict[str, list[str]]] = {}
+    for name, table in tables.items():
+        for action in ACTIONS:
+            if whom := widest(table.get(action) or []):
+                found.setdefault(WIDE[whom], {}).setdefault(name, []).append(action)
+    return dict(sorted(found.items(), key=lambda one: list(WIDE.values()).index(one[0])))
+
+
+def noted(lines: dict[str, Any], by: int) -> str:
+    """As [indented], with a word at every line that lets in more than the people of the app. It is easily overlooked."""
+    written = indented(lines, by).splitlines()
+    notes = [WIDE[whom] if key in ACTIONS and (whom := widest(value)) else None for key, value in lines.items()]
+    return "".join(line + (f"  # TODAY: {note}" if note else "") + "\n" for line, note in zip(written, notes, strict=True))
+
+
 def written(policy: Policy, skipped: dict[str, str], stubs: dict[str, Table], left_behind: list[str], others: list[str]) -> str:
     data = policy.model_dump(by_alias=True, exclude_none=True, exclude_defaults=True, mode="json")
     text = HEAD.format(date=f"{datetime.date.today():%Y-%m-%d}") + "format: 1\n"
@@ -373,7 +405,7 @@ def written(policy: Policy, skipped: dict[str, str], stubs: dict[str, Table], le
         lines = {key: table[key] for key in ("company", "belongs_to", "example", "row") if key in table}
         always = {"read", "change", "remove"} | ({"add"} if "example" in table or "add_with" in table else set())
         lines |= {key: table.get(key) or [] for key in ("read", "add", "add_with", "change", "change_to", "remove") if key in always or key in table}
-        text += f"  {name}:\n" + indented(lines, 4) + "\n"
+        text += f"  {name}:\n" + noted(lines, 4) + "\n"
     if skipped:
         text += "\n# These tables are open to people with an account, and no example could be added for them. Correct the example, write who may\n"
         text += "# do what, and take the # away:\n"
@@ -383,8 +415,10 @@ def written(policy: Policy, skipped: dict[str, str], stubs: dict[str, Table], le
             lines = {**stub, "read": [], "add": [], "change": {}, "remove": []}
             text += "".join(f"#{line}\n" for line in indented(lines, 4).splitlines())
     if others:
-        text += "\n# People can use these as well. Write who may, under functions and files, or name them under leave_out with the reason:\n"
+        text += "\n# People can use these as well. Write who may, under functions and files:\n"
         text += "".join(f"#   {one}\n" for one in others)
+        text += "# What is open on purpose stands here instead, by its name alone and with the reason:\n#leave_out:\n"
+        text += f"#  {bare(others[0])}: {{en: The reason}}\n"
     if left_behind:
         text += "\n# Not as it was before the trial: " + ", ".join(left_behind) + "\n"
     return text

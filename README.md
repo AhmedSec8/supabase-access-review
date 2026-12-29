@@ -38,7 +38,7 @@ Start your project with `supabase start`, in the folder that has the `supabase/`
 supabase-access-review draft --title "My app"
 ```
 
-**2. Correct it.** What works today is not what should work. Go through `access.yaml` line by line:
+**2. Correct it.** What works today is not what should work. Go through `access.yaml` line by line. Lines that let in the whole internet are marked with `TODAY`, and the command names those tables when it ends:
 
 ```yaml
 roles:
@@ -97,7 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AhmedSec8/supabase-access-review@v0.1.1
+      - uses: AhmedSec8/supabase-access-review@v0.1.2
         with:
           policy: access.yaml
 ```

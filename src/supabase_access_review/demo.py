@@ -100,7 +100,7 @@ def run(folder: Path, port: int, *, stop: bool, show: bool, say: Callable[[str],
     print("To review it, start the same program in another window, with this at the end:")
     print(f"  review --project {folder} --policy {folder / 'access.yaml'} --open")
     print(f"An assistant can be connected at: {local_keys(folder).url}/functions/v1/assistant")
-    print(f"Ctrl+C ends the page. Supabase goes on until: demo --folder {folder} --stop")
+    print(f"Ctrl+C ends the page. Supabase goes on until: demo --folder {folder} --stop", flush=True)
     if show:
         webbrowser.open(address)
     try:

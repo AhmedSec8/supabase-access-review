@@ -229,6 +229,9 @@ class Policy(Part):
             if not re.fullmatch(f"{SCHEMA}\\.{IDENTIFIER}", name):
                 found.append(f"functions.{name}: write the schema too, such as public.{name}")
             people(f"functions.{name}.call", function.call, "")
+        for name in self.leave_out:
+            if told := re.match(r"(\w+\.\w+)\s*\(", name):
+                found.append(f"leave_out.{name}: write the name alone, {told[1]}, without what the function takes")
         if self.assistant and self.assistant.tools and not self.assistant.door:
             found.append('assistant: "tools" need a "door", the address of the MCP server')
         for name, tool in (self.assistant.tools if self.assistant else {}).items():

@@ -12,10 +12,11 @@ from pathlib import Path
 
 import httpx
 import psycopg
+import yaml
 from pydantic import ValidationError
 
 from . import __version__, demo, site
-from .draft import beginning, draft
+from .draft import beginning, draft, wide_open
 from .policy import PolicyError, load, read_text
 from .project import Project, ProjectError, keys_from_environment, local_keys
 from .record import Result
@@ -127,6 +128,10 @@ def draw(options: argparse.Namespace) -> int:
         project.close()
     options.output.write_text(text, "utf-8")
     print(f"{options.output} says what works today. Go through it line by line, and correct it to what should work.")
+    for whom, tables in wide_open(yaml.safe_load(text)["tables"] or {}).items():
+        print(f"\nOpen today to {whom}. Look at these first:")
+        for name, actions in tables.items():
+            print(f"  {name}: {', '.join(actions)}")
     return 0
 
 

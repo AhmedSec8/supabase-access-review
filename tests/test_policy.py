@@ -82,3 +82,10 @@ def test_files_that_cannot_be_read(tmp_path: Path) -> None:
     (tmp_path / "bad.yaml").write_bytes(b"\xff\xfe\x00")
     with pytest.raises(PolicyError, match="not a UTF-8"):
         load(tmp_path / "bad.yaml")
+
+
+def test_a_function_is_left_out_by_its_name_alone() -> None:
+    """The database shows what a function takes behind its name. With that, the line would have stood there without any effect."""
+    assert read(GOOD + "leave_out: {public.f: {en: Harmless}, 'bucket (old)': {en: Empty}}").leave_out
+    with pytest.raises(PolicyError, match=r"write the name alone, public\.f, without what the function takes"):
+        read(GOOD + "leave_out: {'public.f(a uuid, b text[])': {en: Harmless}}")

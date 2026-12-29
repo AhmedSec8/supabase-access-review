@@ -62,7 +62,7 @@ supabase-access-review draft --title "My app"
 
 <div dir="rtl">
 
-**2. صحّح المسودة.** ما يعمل اليوم ليس بالضرورة ما يجب أن يعمل. راجع الملف <code dir="ltr">access.yaml</code> سطرًا سطرًا:
+**2. صحّح المسودة.** ما يعمل اليوم ليس بالضرورة ما يجب أن يعمل. راجع الملف <code dir="ltr">access.yaml</code> سطرًا سطرًا. والسطور المفتوحة اليوم للإنترنت كله عليها علامة <code dir="ltr">TODAY</code>، ويذكر الأمر أسماء جداولها عند انتهائه:
 
 </div>
 
@@ -131,7 +131,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AhmedSec8/supabase-access-review@v0.1.1
+      - uses: AhmedSec8/supabase-access-review@v0.1.2
         with:
           policy: access.yaml
 ```

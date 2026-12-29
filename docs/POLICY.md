@@ -178,4 +178,4 @@ leave_out:
 authorization: {en: "Allowed by the owner, 3 January 2027, for the staging project"}
 ```
 
-`schemas` is what your project offers over its API. `leave_out` names tables, views, functions and buckets that are open on purpose, each with the reason. The report shows it, and says if strangers can read something in there today. `authorization` is needed for a project that is not on this computer, also for a draft: write it into a file and pass that with `--start`.
+`schemas` is what your project offers over its API. `leave_out` names tables, views, functions and buckets that are open on purpose, each by its name alone and with the reason: `public.has_role`, without what the function takes. The report shows it, and says if strangers can read something in there today. `authorization` is needed for a project that is not on this computer, also for a draft: write it into a file and pass that with `--start`.
