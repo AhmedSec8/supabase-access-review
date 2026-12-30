@@ -1,0 +1,3 @@
+# What gitleaks looks for: its own rules, but for the test values named here.
+[extend]
+useDefault = true
