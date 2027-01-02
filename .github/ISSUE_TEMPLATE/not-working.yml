@@ -1,0 +1,47 @@
+name: It did not work on my app
+description: draft, review or the Action stopped, or could not do something on your app
+labels: [not working]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste keys, tokens, passwords, addresses of databases, or data of real people.** They stay public here, even if you delete them later. Replace them with something made up.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `supabase-access-review --version` prints, or the version in `uses:`
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options: [draft, review, the Action on GitHub, init, demo]
+    validations:
+      required: true
+  - type: textarea
+    id: said
+    attributes:
+      label: What it said
+      description: The last lines of the output, without any key or address
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: habit
+    attributes:
+      label: How your app is built
+      description: For example where roles stand, how a company is made, what happens at sign-up. Best of all, a few lines of SQL with made-up names that show the same thing.
+  - type: input
+    id: cli
+    attributes:
+      label: Supabase CLI version
+      description: What `npx supabase --version` prints
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before you send it
+      options:
+        - label: There is no key, token, password, database address or real data in this issue
+          required: true

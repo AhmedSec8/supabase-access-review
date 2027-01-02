@@ -1,0 +1,35 @@
+name: A result is wrong
+description: The report says something is open that is not, misses something that is, or names the wrong rule
+labels: [wrong result]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste keys, tokens, passwords, addresses of databases, or data of real people.** They stay public here, even if you delete them later. If the wrong result is a real weakness of your app, describe it in general words, or write the rule with made-up names.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: What the report says
+      description: "The line of the report, for example: Invoices, open to people of another company. And the rule it names"
+    validations:
+      required: true
+  - type: textarea
+    id: right
+    attributes:
+      label: What is right instead, and why
+      description: The part of access.yaml about it, and the rule from your migrations, with made-up names
+    validations:
+      required: true
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before you send it
+      options:
+        - label: There is no key, token, password, database address or real data in this issue
+          required: true

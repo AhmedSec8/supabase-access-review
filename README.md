@@ -21,7 +21,7 @@ Sample reports from real runs, which open in your browser: [with four rules chan
 
 | You want | Use |
 |---|---|
-| The known mistakes: row level security switched off, a view that runs with the rights of its owner, and more | [Security Advisor](https://supabase.com/docs/guides/database/database-advisors), free in the dashboard of every project. Start there |
+| The known mistakes: row level security switched off, a view that runs with the rights of its owner, and more | [Security Advisor](https://supabase.com/docs/guides/observability/advisors), free in the dashboard of every project. Start there |
 | A test you write yourself for a rule you know, so that a repaired mistake stays repaired | [pgTAP](https://supabase.com/docs/guides/local-development/testing/overview) |
 | Your whole app tried against what **should** be allowed, with companies, roles, people who have left, files and AI assistants, over the API and in the database, with the rule to blame | this review |
 

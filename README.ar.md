@@ -27,7 +27,7 @@ uvx supabase-access-review review --open # بعد أن تصحّحه إلى ما 
 
 | ما تريده | ما تستخدمه |
 |---|---|
-| الأخطاء المعروفة: حماية الصفوف معطلة، أو View تعمل بصلاحيات مالكها، وغير ذلك | [Security Advisor](https://supabase.com/docs/guides/database/database-advisors)، مجاني في لوحة كل مشروع. ابدأ به |
+| الأخطاء المعروفة: حماية الصفوف معطلة، أو View تعمل بصلاحيات مالكها، وغير ذلك | [Security Advisor](https://supabase.com/docs/guides/observability/advisors)، مجاني في لوحة كل مشروع. ابدأ به |
 | اختبار تكتبه بنفسك لقاعدة تعرفها، حتى لا يعود خطأ أصلحته | [pgTAP](https://supabase.com/docs/guides/local-development/testing/overview) |
 | تجربة تطبيقك كله على ما **يجب** أن يُسمح به، مع الشركات والأدوار ومن غادر والملفات والمساعد الذكي، من الواجهة ومن قاعدة البيانات، مع اسم القاعدة المسؤولة | هذه المراجعة |
 
