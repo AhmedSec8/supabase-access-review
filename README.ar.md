@@ -4,17 +4,40 @@
 
 [English](README.md)
 
-**من يستطيع الوصول إلى ماذا في تطبيق مبني على Supabase؟** المستخدمون، وأشخاص من شركة أخرى، وشخص فتح حسابًا قبل قليل، وشخص غادر الشركة، ومساعد ذكي يعمل لحساب أحدهم.
+**قد تكون حماية الصفوف (RLS) مفعّلة ومع ذلك يصل إلى البيانات من لا يحق له.** تسجّل هذه المراجعة الدخول بصفة كل نوع من الأشخاص في تطبيقك على Supabase، وتجرّب كل شيء، وتخبرك بما يجب إصلاحه قبل الإطلاق: أشخاص من شركة أخرى، وحساب جديد، وشخص غادر الشركة، ومساعد ذكي يعمل لحساب أحدهم.
 
-تكتب في ملف قصير واحد ما يحق لكل شخص. تضيف الأداة إلى مشروعك شركتين وأشخاصًا خاصين بها، وتسجّل دخولهم، وتربط بكل منهم مساعدًا بالطريقة نفسها التي يُربط بها Claude أو ChatGPT، وتجرّب كل عملية بصفة كل شخص، ثم تحذف كل ما أضافته. بعد ذلك تكتب تقريرًا بالعربية والإنجليزية يوضح ما يجب إصلاحه قبل الإطلاق، وأي قاعدة هي السبب.
+من مجلد تطبيقك، بعد تشغيل <code dir="ltr">supabase start</code>:
+
+</div>
+
+```sh
+uvx supabase-access-review draft         # يكتب access.yaml: من يستطيع ماذا اليوم
+uvx supabase-access-review review --open # بعد أن تصحّحه إلى ما يجب أن يكون
+```
+
+<div dir="rtl">
 
 ![التقرير: لا تطلق التطبيق بعد](docs/images/report-ar.png)
 
+**لا تستخدم الطرفية؟** إذا بنيت تطبيقك بـLovable أو أداة مشابهة وربطته بـGitHub، فيكفيك ملف واحد وزر تشغيل: [بدون طرفية (بالإنجليزية)](docs/NO_TERMINAL.md).
+
 تقريران من تشغيل حقيقي، يُفتحان في المتصفح مباشرة: [بعد تغيير أربع قواعد عن قصد](https://ahmedsec8.github.io/reports/supabase-before.html#ar)، و[بعد الإصلاح](https://ahmedsec8.github.io/reports/supabase-after.html#ar).
 
-## جرّبه
+## هل تناسبك؟
 
-تحتاج [Docker](https://docs.docker.com/get-started/get-docker/) و[Node.js](https://nodejs.org) و[uv](https://docs.astral.sh/uv/). يشغّل هذا السطر على جهازك «مكتب الفواتير»، وهو تطبيق صغير فيه شركات وأدوار وطلبات استرداد ومستندات ومساعد ذكي:
+| ما تريده | ما تستخدمه |
+|---|---|
+| الأخطاء المعروفة: حماية الصفوف معطلة، أو View تعمل بصلاحيات مالكها، وغير ذلك | [Security Advisor](https://supabase.com/docs/guides/database/database-advisors)، مجاني في لوحة كل مشروع. ابدأ به |
+| اختبار تكتبه بنفسك لقاعدة تعرفها، حتى لا يعود خطأ أصلحته | [pgTAP](https://supabase.com/docs/guides/local-development/testing/overview) |
+| تجربة تطبيقك كله على ما **يجب** أن يُسمح به، مع الشركات والأدوار ومن غادر والملفات والمساعد الذكي، من الواجهة ومن قاعدة البيانات، مع اسم القاعدة المسؤولة | هذه المراجعة |
+
+ما لا تفحصه: الدفع، ودوال الخادم غير دالة المساعد، والتحديثات المباشرة (Realtime)، وما يفهمه المساعد الذكي، والتطبيقات التي يسجّل فيها الناس الدخول بـClerk أو Auth0 أو Firebase بدل Supabase Auth. وتوجد أداتان أخريان تجرّبان القواعد لكل دور أيضًا، و[هذه مقارنتها بهما (بالإنجليزية)](docs/COMPARISON.md).
+
+**ما تحتاجه.** Docker وNode.js و[uv](https://docs.astral.sh/uv/). ينزّل التشغيل الأول نحو 2 غيغابايت لـSupabase. وعلى GitHub في 2 يناير 2027 استغرق تطبيق حجوزات صغير 79 ثانية لكتابة أول <code dir="ltr">access.yaml</code>، و110 ثوانٍ للمراجعة، ويشمل كل منهما تشغيل Supabase. وعلى جهاز يعمل عليه Supabase مسبقًا تستغرق مراجعة مكتب الفواتير نحو 11 ثانية. و[هنا نتيجتها على عشرة تطبيقات كتبها آخرون (بالإنجليزية)](docs/COMPATIBILITY.md).
+
+## جرّبها
+
+يشغّل هذا السطر على جهازك «مكتب الفواتير»، وهو تطبيق صغير فيه شركات وأدوار وطلبات استرداد ومستندات ومساعد ذكي:
 
 </div>
 
@@ -24,7 +47,7 @@ uvx supabase-access-review demo --open
 
 <div dir="rtl">
 
-ينزّل التشغيل الأول نحو 2 غيغابايت. ثم راجع التطبيق من نافذة ثانية في المجلد نفسه:
+ثم راجع التطبيق من نافذة ثانية في المجلد نفسه:
 
 </div>
 
@@ -34,7 +57,7 @@ uvx supabase-access-review review --project invoice-desk --policy invoice-desk/a
 
 <div dir="rtl">
 
-يستغرق ذلك نحو 10 ثوانٍ. ولإيقاف Supabase وحذف البيانات استخدم السطر الأول، واجعل آخره <code dir="ltr">demo --stop</code>. أما الصفحة فتتوقف بالضغط على Ctrl+C.
+ولإيقاف Supabase وحذف البيانات استخدم السطر الأول، واجعل آخره <code dir="ltr">demo --stop</code>. أما الصفحة فتتوقف بالضغط على Ctrl+C.
 
 إذا كنت ستستخدم الأداة كثيرًا فثبّتها، وعندها يكفي أن تكتب <code dir="ltr">supabase-access-review</code> كما في الأوامر التالية:
 
@@ -46,13 +69,13 @@ uv tool install supabase-access-review
 
 <div dir="rtl">
 
-ويمكن تثبيتها أيضًا بالأمر <code dir="ltr">pip install</code> مع Python 3.10 أو أحدث.
+ويمكن تثبيتها أيضًا بالأمر <code dir="ltr">pip install supabase-access-review</code> مع Python 3.10 أو أحدث.
 
 ## راجع تطبيقك
 
 شغّل مشروعك بالأمر <code dir="ltr">supabase start</code> من المجلد الذي فيه <code dir="ltr">supabase/</code>، ثم:
 
-**1. اطلب مسودة لجدول الصلاحيات.** تقرأ الأداة علاقة الشركات والأدوار والجداول بعضها ببعض، وتجرّب كل شيء، وتكتب ما يعمل اليوم. وتتعامل مع طرق بناء كثيرة: أدوار في جدول مستقل أو في الملف الشخصي أو في رمز الدخول أو <code dir="ltr">is_admin</code>، وتطبيقات فيها شركات أو بلا شركات. وفي الاختبارات [38 تطبيقًا صغيرًا بُني كل منها بطريقة مختلفة](tests/habits). وما لم تستطع كتابته وحدها تذكره في آخر الملف:
+**1. اطلب مسودة لجدول الصلاحيات.** تقرأ الأداة علاقة الشركات والأدوار والجداول بعضها ببعض، وتجرّب كل شيء، وتكتب ما يعمل اليوم. وتتعامل مع طرق بناء كثيرة: أدوار في جدول مستقل أو في الملف الشخصي أو في رمز الدخول أو <code dir="ltr">is_admin</code>، وتطبيقات فيها شركات أو بلا شركات. وفي الاختبارات [40 تطبيقًا صغيرًا بُني كل منها بطريقة مختلفة](tests/habits). وما لم تستطع كتابته وحدها تذكره في آخر الملف:
 
 </div>
 
@@ -117,28 +140,31 @@ supabase-access-review review --language ar --open
 
 ## التشغيل الآلي
 
-يراجع هذا الملف كل تعديل قبل دمجه، ويحتفظ بالتقرير:
+يكتب الأمر <code dir="ltr">supabase-access-review init</code> الملف <code dir="ltr">.github/workflows/access.yml</code> في مستودعك: يكتب على GitHub أول <code dir="ltr">access.yaml</code> ما دام غير موجود، ثم يراجع كل طلب تعديل (pull request) عليه. أو اكتبه بنفسك:
 
 </div>
 
 ```yaml
 name: access
-on: pull_request
+on: [pull_request, push]
 permissions:
   contents: read
+  actions: read         # للتعليق: لإيجاد آخر مراجعة للفرع الأساسي
+  pull-requests: write  # للتعليق: لكتابته
 jobs:
   review:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AhmedSec8/supabase-access-review@v0.1.2
+      - uses: AhmedSec8/supabase-access-review@v0.2.0
         with:
           policy: access.yaml
+          comment: true  # تعليق واحد في طلب التعديل: ما فتحه وما أغلقه
 ```
 
 <div dir="rtl">
 
-إذا كان ملف <code dir="ltr">config.toml</code> في مشروعك أقدم من الإصدار 3 من أداة Supabase، فأضف <code dir="ltr">cli: 2.122.1</code>.
+بدون <code dir="ltr">comment</code> تبقى النتيجة في صفحة التشغيل وفي الملف المرفق به، وتكفي صلاحية <code dir="ltr">contents: read</code>. والقيمة <code dir="ltr">task: draft</code> تكتب أول <code dir="ltr">access.yaml</code> بدل المراجعة. وإذا كان ملف <code dir="ltr">config.toml</code> في مشروعك أقدم من الإصدار 3 من أداة Supabase، فأضف <code dir="ltr">cli: 2.122.1</code>.
 
 رقم النتيجة (exit code) 0 يعني أنه لا يوجد ما يمنع الإطلاق، و1 يعني أن شيئًا يحتاج إلى إصلاح، و3 أن شيئًا لم يُحسم، و2 أن المراجعة لم تعمل.
 
