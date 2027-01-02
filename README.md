@@ -1,6 +1,6 @@
 # supabase-access-review
 
-[![verify](https://github.com/AhmedSec8/supabase-access-review/actions/workflows/ci.yml/badge.svg)](https://github.com/AhmedSec8/supabase-access-review/actions/workflows/ci.yml) [العربية](README.ar.md)
+[![verify](https://github.com/AhmedSec8/supabase-access-review/actions/workflows/ci.yml/badge.svg)](https://github.com/AhmedSec8/supabase-access-review/actions/workflows/ci.yml) [العربية](https://github.com/AhmedSec8/supabase-access-review/blob/main/README.ar.md)
 
 **Row level security can be switched on and still let the wrong people in.** This review signs in as each kind of person in your Supabase app, tries everything, and tells you what to repair before launch: people of another company, a new account, somebody who has left, and an AI assistant that works for one of them.
 
@@ -11,9 +11,9 @@ uvx supabase-access-review draft         # writes access.yaml: who can do what t
 uvx supabase-access-review review --open # after you have corrected it to what should be
 ```
 
-![Report: do not launch yet](docs/images/report-en.png)
+![Report: do not launch yet](https://raw.githubusercontent.com/AhmedSec8/supabase-access-review/main/docs/images/report-en.png)
 
-**No terminal?** If your app was built with Lovable or a similar tool and is on GitHub, one file and a button are enough: [without a terminal](docs/NO_TERMINAL.md).
+**No terminal?** If your app was built with Lovable or a similar tool and is on GitHub, one file and a button are enough: [without a terminal](https://github.com/AhmedSec8/supabase-access-review/blob/main/docs/NO_TERMINAL.md).
 
 Sample reports from real runs, which open in your browser: [with four rules changed on purpose](https://ahmedsec8.github.io/reports/supabase-before.html#en), and [after the repair](https://ahmedsec8.github.io/reports/supabase-after.html#en).
 
@@ -25,9 +25,9 @@ Sample reports from real runs, which open in your browser: [with four rules chan
 | A test you write yourself for a rule you know, so that a repaired mistake stays repaired | [pgTAP](https://supabase.com/docs/guides/local-development/testing/overview) |
 | Your whole app tried against what **should** be allowed, with companies, roles, people who have left, files and AI assistants, over the API and in the database, with the rule to blame | this review |
 
-What it does not check: payments, Edge Functions other than an assistant's, live updates (Realtime), what an assistant understands, and apps whose people sign in with Clerk, Auth0 or Firebase instead of Supabase Auth. Two other tools try the rules for each role too; [how they compare](docs/COMPARISON.md).
+What it does not check: payments, Edge Functions other than an assistant's, live updates (Realtime), what an assistant understands, and apps whose people sign in with Clerk, Auth0 or Firebase instead of Supabase Auth. Two other tools try the rules for each role too; [how they compare](https://github.com/AhmedSec8/supabase-access-review/blob/main/docs/COMPARISON.md).
 
-**What it takes.** Docker, Node.js and [uv](https://docs.astral.sh/uv/). The first start downloads about 2 GB for Supabase. On GitHub on 2 January 2027, a small booking app took 79 seconds for a first `access.yaml` and 110 seconds for a review, each with starting Supabase. On a computer where Supabase runs already, the review of the invoice desk takes about 11 seconds. [On which of nine apps of other people it works](docs/COMPATIBILITY.md).
+**What it takes.** Docker, Node.js and [uv](https://docs.astral.sh/uv/). The first start downloads about 2 GB for Supabase. On GitHub on 2 January 2027, a small booking app took 79 seconds for a first `access.yaml` and 110 seconds for a review, each with starting Supabase. On a computer where Supabase runs already, the review of the invoice desk takes about 11 seconds. [On which of nine apps of other people it works](https://github.com/AhmedSec8/supabase-access-review/blob/main/docs/COMPATIBILITY.md).
 
 ## Try it
 
@@ -51,7 +51,7 @@ If you use it more often, install it: `uv tool install supabase-access-review`. 
 
 Start your project with `supabase start`, in the folder that has the `supabase/` directory. Then:
 
-**1. Let it write a first table of permissions.** It reads how companies, roles and tables belong together, tries everything, and writes down what works today. What it could not do by itself is listed at the end of the file. It copes with many ways of building an app: roles in a table of their own, in the profile, in the token or as `is_admin`, companies or none, keys that nobody has told the database about. [40 small apps, each with other habits](tests/habits), are part of the tests.
+**1. Let it write a first table of permissions.** It reads how companies, roles and tables belong together, tries everything, and writes down what works today. What it could not do by itself is listed at the end of the file. It copes with many ways of building an app: roles in a table of their own, in the profile, in the token or as `is_admin`, companies or none, keys that nobody has told the database about. [40 small apps, each with other habits](https://github.com/AhmedSec8/supabase-access-review/tree/main/tests/habits), are part of the tests.
 
 ```sh
 supabase-access-review draft --title "My app"
@@ -75,7 +75,7 @@ tables:
     assistant: [read]                    # what an assistant may do for somebody who may do it
 ```
 
-Functions, views, files and the tools of an assistant are added by hand. [Every part of the file](docs/POLICY.md).
+Functions, views, files and the tools of an assistant are added by hand. [Every part of the file](https://github.com/AhmedSec8/supabase-access-review/blob/main/docs/POLICY.md).
 
 **3. Review.**
 
@@ -83,7 +83,7 @@ Functions, views, files and the tools of an assistant are added by hand. [Every 
 supabase-access-review review --open
 ```
 
-Apps without companies work as well, where every user has rows of their own: [`examples/bookings`](examples/bookings) is one, built the way Lovable and similar tools do it.
+Apps without companies work as well, where every user has rows of their own: [`examples/bookings`](https://github.com/AhmedSec8/supabase-access-review/tree/main/examples/bookings) is one, built the way Lovable and similar tools do it.
 
 After a repair, run the same command again. The report then also says what has been repaired since, and what is still open.
 
@@ -100,7 +100,7 @@ After a repair, run the same command again. The report then also says what has b
 
 ## On an app that somebody else wrote
 
-[Basejump](https://github.com/usebasejump/basejump) is an open source base for apps with teams on Supabase. The review ran on it with a table of permissions written from its documentation: 480 checks, all as documented, and all 17 of its protections were noticed when they were taken away. [The file and how to repeat it](examples/basejump). The same run is part of the tests on every push. The first table of permissions for it also comes out of `draft` without help.
+[Basejump](https://github.com/usebasejump/basejump) is an open source base for apps with teams on Supabase. The review ran on it with a table of permissions written from its documentation: 480 checks, all as documented, and all 17 of its protections were noticed when they were taken away. [The file and how to repeat it](https://github.com/AhmedSec8/supabase-access-review/tree/main/examples/basejump). The same run is part of the tests on every push. The first table of permissions for it also comes out of `draft` without help.
 
 ## In a pipeline
 
@@ -118,7 +118,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AhmedSec8/supabase-access-review@v0.2.0
+      - uses: AhmedSec8/supabase-access-review@v0.2.1
         with:
           policy: access.yaml
           comment: true  # one comment in the pull request: what it opens, what it closes
@@ -147,7 +147,7 @@ The review adds accounts named `review-…@example.com` and one or two companies
 
 ## What it does not cover
 
-Mistakes that have nothing to do with permissions, live updates (Realtime), Edge Functions other than the assistant's, payments and limits against misuse. What an assistant *understands* is not judged, only what it *can* do. [How it works and where it ends](docs/METHOD.md).
+Mistakes that have nothing to do with permissions, live updates (Realtime), Edge Functions other than the assistant's, payments and limits against misuse. What an assistant *understands* is not judged, only what it *can* do. [How it works and where it ends](https://github.com/AhmedSec8/supabase-access-review/blob/main/docs/METHOD.md).
 
 `--site dist` also searches the finished pages of your app for a secret key of Supabase that should never be there.
 

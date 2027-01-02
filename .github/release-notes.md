@@ -1,4 +1,6 @@
-**New in 0.2.0**
+0.2.1 repairs the picture and the links of the page on PyPI. The program is the same as 0.2.0.
+
+**New since 0.1.2**
 
 - Install by name: `uvx supabase-access-review demo --open`, or `pip install supabase-access-review`.
 - On GitHub without a terminal: `supabase-access-review init` writes a workflow that drafts the table of permissions while there is no `access.yaml`, and reviews once there is one. The Action takes `task: draft`.
@@ -23,7 +25,9 @@ More in the [README](https://github.com/AhmedSec8/supabase-access-review#readme)
 
 ---
 
-**الجديد في 0.2.0**
+الإصدار 0.2.1 يصلح الصورة والروابط في صفحة PyPI. البرنامج نفسه كما في 0.2.0.
+
+**الجديد منذ 0.1.2**
 
 - التثبيت بالاسم: <code dir="ltr">uvx supabase-access-review demo --open</code> أو <code dir="ltr">pip install supabase-access-review</code>.
 - على GitHub دون طرفية: الأمر <code dir="ltr">supabase-access-review init</code> يكتب ملف عمل يصوغ مسودة جدول الصلاحيات ما دام <code dir="ltr">access.yaml</code> غير موجود، ثم يراجع بعد إضافته. والـ Action يقبل <code dir="ltr">task: draft</code>.

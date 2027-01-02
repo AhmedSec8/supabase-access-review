@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "supabase-access-review"
-version = "0.2.0"
+version = "0.2.1"
 description = "Who can reach what in a Supabase app: people, other companies, and AI assistants that act for somebody. Tried at two layers, with a report in English and Arabic."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -35,6 +35,9 @@ supabase-access-review = "supabase_access_review.cli:main"
 
 [project.urls]
 Source = "https://github.com/AhmedSec8/supabase-access-review"
+Documentation = "https://github.com/AhmedSec8/supabase-access-review/tree/main/docs"
+Changelog = "https://github.com/AhmedSec8/supabase-access-review/blob/main/CHANGELOG.md"
+Issues = "https://github.com/AhmedSec8/supabase-access-review/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/supabase_access_review"]

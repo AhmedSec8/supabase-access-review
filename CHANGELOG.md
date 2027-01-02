@@ -1,5 +1,9 @@
 # Changes
 
+## 0.2.1, 2 January 2027
+
+The picture and the links of the page on PyPI work. The program is the same as 0.2.0.
+
 ## 0.2.0, 2 January 2027
 
 - **Install by name.** `uvx supabase-access-review` and `pip install supabase-access-review`. The release publishes the wheel and the source package there through Trusted Publishing, with no stored secret, and tries both first.

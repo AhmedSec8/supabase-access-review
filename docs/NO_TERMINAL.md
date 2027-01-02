@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: AhmedSec8/supabase-access-review@v0.2.0
+      - uses: AhmedSec8/supabase-access-review@v0.2.1
         with:
           task: ${{ inputs.task != 'auto' && inputs.task || (hashFiles('access.yaml') == '' && 'draft' || 'review') }}
           project: .
