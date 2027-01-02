@@ -107,6 +107,7 @@ def test_a_project_that_limits_how_often_people_sign_in(monkeypatch: pytest.Monk
 def test_a_configuration_from_before_version_3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The third version of the Supabase CLI does not read it. Then the second one is asked."""
     (tmp_path / "supabase").mkdir()
+    (tmp_path / "supabase" / "config.toml").write_text("[inbucket]\nenabled = true\n", "utf-8")
     asked: list[str] = []
     keys = {"API_URL": "http://127.0.0.1:54321", "ANON_KEY": "a", "SERVICE_ROLE_KEY": "b", "DB_URL": "postgresql://x"}
     error = '{"_tag": "Error", "error": {"message": "inbucket in config.toml is no longer supported. Use local_smtp instead."}}'

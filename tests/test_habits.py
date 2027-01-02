@@ -229,6 +229,15 @@ APPS: dict[str, dict[str, Any]] = {
         "roles": ["member"],
         "public.documents": {"read": ["member"], "remove": ["member"]},
     },
+    "owner": {  # one account for each owner, which the app makes at sign-up
+        "roles": ["owner", "agent"],
+        "public.accounts": {"read": ["owner", "agent"], "change": {"name": ["owner"]}},
+        "public.contacts": {"read": ["owner", "agent"], "add": ["owner", "agent"], "remove": ["owner"]},
+    },
+    "chain": {  # a table that people cannot add to, and two that hang on it, one after the other
+        "roles": ["user"],
+        "public.wishes": {"read": ["self"], "add": ["self"], "remove": ["self"]},
+    },
 }
 LEFT_OUT = {
     "hook": {"public.role_permissions"},
@@ -236,6 +245,7 @@ LEFT_OUT = {
     "nokey": {"public.invite_codes", "public.site_stats"},
     "twice": {"public.invite_codes", "public.site_stats"},
     "log": {"public.sign_up_log"},
+    "chain": {"public.orders", "public.order_lines", "public.line_notes"},
 }
 """Nothing but choices stands in there, there is only one row or no key. So a row of the review could not be told from others."""
 OPEN = {

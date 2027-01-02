@@ -216,7 +216,10 @@ def draft(project: Project, title: str, given: Beginning | None = None, say: Cal
                 continue
             skipped[told[1]] = told[2]
             stubs[told[1]] = policy.tables[told[1]]
-            left = {name: table for name, table in policy.tables.items() if name != told[1] and "{" + told[1] + "}" not in (table.example or {}).values()}
+            gone = {told[1]}
+            while more := {name for name, table in policy.tables.items() if name not in gone and needs_one_of(table, gone)}:  # also what needs those
+                gone |= more
+            left = {name: table for name, table in policy.tables.items() if name not in gone}
             stubs |= {name: policy.tables[name] for name in policy.tables if name not in left}
             skipped |= {name: f"needs a row of {told[1]}" for name in policy.tables if name not in left and name not in skipped}
             policy = policy.model_copy(update={"tables": left})
@@ -224,6 +227,12 @@ def draft(project: Project, title: str, given: Beginning | None = None, say: Cal
             with undisturbed(say):
                 stage.clean()
     return written(policy.model_copy(update={"tables": tables, "sessions": sessions}), skipped, stubs, stage.left_behind, callable_things(project.db, policy.schemas))
+
+
+def needs_one_of(table: Table, names: set[str]) -> bool:
+    """Whether the example, the row or what is sent to add names the row of one of these tables, also by one of its columns."""
+    places = set(re.findall(r"\{([^{}]+)\}", json.dumps([table.example, table.row, table.add_with])))
+    return any(place == one or place.startswith(one + ".") for place in places for one in names)
 
 
 def callable_things(db: psycopg.Connection[Any], schemas: list[str]) -> list[str]:
