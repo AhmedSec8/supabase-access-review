@@ -1,3 +1,8 @@
 # What gitleaks looks for: its own rules, but for the test values named here.
 [extend]
 useDefault = true
+
+# A made-up token in tests/test_comment.py, there to show that no token gets into a comment. It signs in nowhere.
+[allowlist]
+description = "test values"
+regexes = ['''eyJhbGciOiJIUzI1NiJ9\.eyJyb2xlIjoic2VydmljZV9yb2xlIn0\.c2lnbmF0dXJl''']

@@ -21,6 +21,8 @@ name: access
 
 on:
   pull_request:
+  push:
+    branches: [main, master]
   workflow_dispatch:
     inputs:
       task:

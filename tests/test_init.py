@@ -22,7 +22,7 @@ def app(root: Path, where: str = ".") -> Path:
 def test_the_workflow_reviews_pull_requests_and_drafts_while_there_is_no_file() -> None:
     text = workflow(Path("web"))
     data = yaml.safe_load(text)
-    assert set(data[True]) == {"pull_request", "workflow_dispatch"}  # "on" is read as true
+    assert set(data[True]) == {"pull_request", "push", "workflow_dispatch"}  # "on" is read as true
     assert data["permissions"] == {"contents": "read"}
     assert data[True]["workflow_dispatch"]["inputs"]["task"]["default"] == "auto"
     [checkout, review] = data["jobs"]["access"]["steps"]

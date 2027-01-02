@@ -15,7 +15,7 @@ import psycopg
 import yaml
 from pydantic import ValidationError
 
-from . import __version__, demo, init, site
+from . import __version__, comment, demo, init, site
 from .draft import beginning, draft, wide_open
 from .policy import PolicyError, load, read_text
 from .project import Project, ProjectError, keys_from_environment, local_keys
@@ -160,6 +160,16 @@ def again(options: argparse.Namespace) -> int:
     return 0
 
 
+def remark(options: argparse.Namespace) -> int:
+    """The comment for a pull request, from the results of its review and of the base branch."""
+    result = previous(options.results)
+    assert result is not None
+    languages: tuple[Language, ...] = (options.language,) if options.language else LANGUAGES
+    options.output.write_text(comment.written(result, previous(options.before), languages), "utf-8")
+    print(f"Comment: {options.output}")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="supabase-access-review", description="Who can reach what in a Supabase app: people, other companies, and assistants.")
     top.add_argument("--version", action="version", version=f"supabase-access-review {__version__}")
@@ -201,6 +211,13 @@ def parser() -> argparse.ArgumentParser:
     three.add_argument("--language", choices=LANGUAGES)
     three.add_argument("--before", type=Path)
     three.set_defaults(run=again)
+
+    five = commands.add_parser("comment", help="write the comment for a pull request: what it opens and closes, against the review of the base branch")
+    five.add_argument("results", type=Path, help="results.json of the review of the pull request")
+    five.add_argument("--before", type=Path, help="results.json of the review of the base branch. Without it, the comment says that there is none")
+    five.add_argument("--output", type=Path, default=Path("comment.md"))
+    five.add_argument("--language", choices=LANGUAGES, help="only this language. Without it English, and Arabic folded away under it")
+    five.set_defaults(run=remark)
 
     four = commands.add_parser("demo", help="start the invoice desk, a small app with an assistant, and review it")
     four.add_argument("--folder", type=Path, default=Path("invoice-desk"), help="where to put it (invoice-desk)")

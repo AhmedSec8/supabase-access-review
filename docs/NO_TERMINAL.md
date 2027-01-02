@@ -17,6 +17,8 @@ name: access
 
 on:
   pull_request:
+  push:
+    branches: [main, master]
   workflow_dispatch:
     inputs:
       task:
@@ -71,4 +73,15 @@ Open the file in any text editor. What each part means: [the table of permission
 
 **Actions**, **access**, **Run workflow** once more. Now it reviews. The page of the run says whether something has to be repaired, and the whole report, in English and Arabic, is in **access-report** under **Artifacts**: open `report.html` in your browser.
 
-From now on it runs on every pull request by itself.
+From now on it runs on every pull request by itself, and on every change of `main`.
+
+To see the result as a comment in each pull request, with what the change opens and closes against `main`, add `comment: true` under `policy:`, and replace `contents: read` with:
+
+```yaml
+permissions:
+  contents: read
+  actions: read         # to find the last review of main
+  pull-requests: write  # to write the comment
+```
+
+A pull request from a fork of your repository gets no comment, because GitHub does not let it write. The result is on the page of its run all the same.
