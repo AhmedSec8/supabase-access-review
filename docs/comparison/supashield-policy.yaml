@@ -1,0 +1,213 @@
+# Scenarios for supashield 0.3.0 with what the invoice desk should allow. The people and the file they need: supashield-fixtures.sql
+tables:
+  public.companies:
+    test_scenarios:
+    - &id001
+      name: anonymous_user
+      jwt_claims: {}
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: manager
+      jwt_claims: &id002
+        sub: a0000000-0000-4000-8000-000000000001
+        role: authenticated
+        session_id: 5e000000-0000-4000-8000-000000000001
+        aud: authenticated
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: staff
+      jwt_claims: &id003
+        sub: a0000000-0000-4000-8000-000000000002
+        role: authenticated
+        session_id: 5e000000-0000-4000-8000-000000000002
+        aud: authenticated
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: newcomer
+      jwt_claims: &id004
+        sub: b0000000-0000-4000-8000-0000000000aa
+        role: authenticated
+        session_id: 5e000000-0000-4000-8000-0000000000aa
+        aud: authenticated
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: assistant_of_manager
+      jwt_claims: &id005
+        sub: a0000000-0000-4000-8000-000000000001
+        role: authenticated
+        session_id: 5e000000-0000-4000-8000-000000000001
+        aud: authenticated
+        client_id: 0c000000-0000-4000-8000-000000000001
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+  public.members:
+    test_scenarios:
+    - *id001
+    - name: manager
+      jwt_claims: *id002
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: ALLOW
+        DELETE: ALLOW
+    - name: staff
+      jwt_claims: *id003
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: newcomer
+      jwt_claims: *id004
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: assistant_of_manager
+      jwt_claims: *id005
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+  public.invoices:
+    test_scenarios:
+    - *id001
+    - name: manager
+      jwt_claims: *id002
+      expected:
+        SELECT: ALLOW
+        INSERT: ALLOW
+        UPDATE: ALLOW
+        DELETE: DENY
+    - name: staff
+      jwt_claims: *id003
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: ALLOW
+        DELETE: DENY
+    - name: newcomer
+      jwt_claims: *id004
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: assistant_of_manager
+      jwt_claims: *id005
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: ALLOW
+        DELETE: DENY
+  public.refunds:
+    test_scenarios:
+    - *id001
+    - name: manager
+      jwt_claims: *id002
+      expected:
+        SELECT: ALLOW
+        INSERT: ALLOW
+        UPDATE: DENY
+        DELETE: DENY
+    - name: staff
+      jwt_claims: *id003
+      expected:
+        SELECT: ALLOW
+        INSERT: ALLOW
+        UPDATE: DENY
+        DELETE: DENY
+    - name: newcomer
+      jwt_claims: *id004
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: assistant_of_manager
+      jwt_claims: *id005
+      expected:
+        SELECT: ALLOW
+        INSERT: ALLOW
+        UPDATE: DENY
+        DELETE: DENY
+  public.activity:
+    test_scenarios:
+    - *id001
+    - name: manager
+      jwt_claims: *id002
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: staff
+      jwt_claims: *id003
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: newcomer
+      jwt_claims: *id004
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: assistant_of_manager
+      jwt_claims: *id005
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+storage_buckets:
+  documents:
+    test_scenarios:
+    - *id001
+    - name: manager
+      jwt_claims: *id002
+      expected:
+        SELECT: ALLOW
+        INSERT: ALLOW
+        UPDATE: DENY
+        DELETE: ALLOW
+    - name: staff
+      jwt_claims: *id003
+      expected:
+        SELECT: ALLOW
+        INSERT: ALLOW
+        UPDATE: DENY
+        DELETE: DENY
+    - name: newcomer
+      jwt_claims: *id004
+      expected:
+        SELECT: DENY
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
+    - name: assistant_of_manager
+      jwt_claims: *id005
+      expected:
+        SELECT: ALLOW
+        INSERT: DENY
+        UPDATE: DENY
+        DELETE: DENY
