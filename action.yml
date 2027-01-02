@@ -27,6 +27,9 @@ inputs:
   artifact:
     description: The name under which the report is kept
     default: access-report
+  comment:
+    description: "true: one comment in the pull request that says what it opens and closes. Needs the permissions actions: read and pull-requests: write"
+    default: "false"
 
 runs:
   using: composite
@@ -100,6 +103,45 @@ runs:
         if [ "$code" = 2 ]; then tail -n 6 "$RUNNER_TEMP/progress.txt" >> "$RUNNER_TEMP/access-report.txt"; fi
         { echo '```'; cat "$RUNNER_TEMP/access-report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         exit "$code"
+    # Against the last review of the base branch by the same workflow, from its artifact. The comment is written once and then changed.
+    - name: Comment
+      if: ${{ !cancelled() && inputs.comment == 'true' && inputs.task != 'draft' && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPOSITORY: ${{ github.repository }}
+        BASE: ${{ github.base_ref }}
+        NUMBER: ${{ github.event.pull_request.number }}
+        ARTIFACT: ${{ inputs.artifact }}
+        LANGUAGE: ${{ inputs.language }}
+      run: |
+        results="$RUNNER_TEMP/access-report/results.json"
+        if [ ! -f "$results" ]; then echo "No results, so no comment"; exit 0; fi
+        tool() { uv run --frozen --no-dev --python 3.13 --project "$GITHUB_ACTION_PATH" supabase-access-review "$@"; }
+        workflow="${GITHUB_WORKFLOW_REF#"$REPOSITORY"/}"; workflow="${workflow%%@*}"; workflow="$(basename "$workflow")"
+        before=()
+        for run in $(gh api "repos/$REPOSITORY/actions/workflows/$workflow/runs?branch=$BASE&status=completed&per_page=20" --jq '.workflow_runs[].id' 2>/dev/null); do
+          artifact="$(gh api "repos/$REPOSITORY/actions/runs/$run/artifacts" --jq ".artifacts[] | select(.name == \"$ARTIFACT\" and (.expired | not)) | .id" 2>/dev/null | head -n 1)"
+          if [ -n "$artifact" ] && gh api "repos/$REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/base.zip" 2>/dev/null \
+              && unzip -o -q "$RUNNER_TEMP/base.zip" results.json -d "$RUNNER_TEMP/base" 2>/dev/null; then
+            before=(--before "$RUNNER_TEMP/base/results.json"); break
+          fi
+        done
+        languages=(); if [ -n "$LANGUAGE" ]; then languages=(--language "$LANGUAGE"); fi
+        tool comment "$results" "${before[@]}" "${languages[@]}" --output "$RUNNER_TEMP/comment.md" > /dev/null
+        jq -n --rawfile body "$RUNNER_TEMP/comment.md" '{body: $body}' > "$RUNNER_TEMP/comment.json"
+        old="$(gh api --paginate "repos/$REPOSITORY/issues/$NUMBER/comments" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- supabase-access-review -->"))) | .id' 2>/dev/null | head -n 1)"
+        if [ -n "$old" ]; then
+          written="$(gh api -X PATCH "repos/$REPOSITORY/issues/comments/$old" --input "$RUNNER_TEMP/comment.json" --jq .html_url 2>&1)" || written=""
+        else
+          written="$(gh api -X POST "repos/$REPOSITORY/issues/$NUMBER/comments" --input "$RUNNER_TEMP/comment.json" --jq .html_url 2>&1)" || written=""
+        fi
+        if [ -n "$written" ]; then
+          echo "Comment: $written"
+        else
+          # A pull request from a fork gets a token that cannot write. The summary above says the same.
+          echo "No comment could be written here, which happens in pull requests from forks. The result is in the summary of this run." | tee -a "$GITHUB_STEP_SUMMARY"
+        fi
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: ${{ !cancelled() }}
       with:

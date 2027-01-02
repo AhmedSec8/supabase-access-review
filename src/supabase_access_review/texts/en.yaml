@@ -196,3 +196,17 @@ facts:
   data_value: Two companies and some people that the review had added for itself. It removed them afterwards. Data that was there before was not touched.
   data_single: Some people that the review had added for itself. It removed them afterwards. Data that was there before was not touched.
   allowed: Permitted by
+
+comment:
+  title: "Who can reach what: {verdict}"
+  compared: "Compared with the review of the base branch from {date}."
+  no_base: "No review of the base branch was found, so nothing can be compared yet. Once the workflow has run on the base branch, the next comment says what this change opens and closes."
+  opened: Opened by this change
+  open_now: Open now
+  closed: Closed by this change
+  undecided: Not decided
+  nothing: Nothing
+  rule: "rule: {policies}"
+  no_rls: "row level security is off"
+  tried: "{thing}: {action}, by {who}"
+  report: The whole report is kept with the run, under Artifacts.
