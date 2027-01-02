@@ -1,8 +1,14 @@
 name: release
 
 # Start it by hand: Actions, release, Run workflow. The version comes from pyproject.toml.
+# With "trial" ticked it only goes to TestPyPI, and there is no release.
 on:
   workflow_dispatch:
+    inputs:
+      trial:
+        description: Only to TestPyPI, without a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +30,7 @@ jobs:
           mkdir release
           name="supabase-access-review-$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
           git archive --format=zip --prefix="$name/" --output="release/$name.zip" HEAD
-          uv build --wheel --out-dir release
+          uv build --out-dir release
           cp docs/sample/before/report.html release/sample-report-before.html
           cp docs/sample/after/report.html release/sample-report-after.html
           (cd release && sha256sum -- * > SHA256SUMS.txt)
@@ -35,14 +41,19 @@ jobs:
           cd "$RUNNER_TEMP"/source/*
           uv sync --locked
           uv run pytest
-      - name: Try the package
+      # Both files that go to PyPI, the wheel and the source package, each in a folder of its own.
+      - name: Try the packages
         run: |
-          package="$(ls "$PWD"/release/*.whl)"
-          cd "$RUNNER_TEMP"
-          (uvx --from "$package" supabase-access-review demo > demo.log 2>&1 &)
-          for _ in $(seq 120); do curl -sf http://127.0.0.1:3000/settings.json > /dev/null && break; sleep 5; done
-          uvx --from "$package" supabase-access-review review --project invoice-desk --policy invoice-desk/access.yaml
-          uvx --from "$package" supabase-access-review demo --stop
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+          for package in "$PWD"/release/*.whl "$PWD"/release/*.tar.gz; do
+            mkdir -p "$RUNNER_TEMP/$(basename "$package")" && cd "$RUNNER_TEMP/$(basename "$package")"
+            uvx --from "$package" supabase-access-review --version | grep -Fx "supabase-access-review $version"
+            (uvx --from "$package" supabase-access-review demo > demo.log 2>&1 &)
+            for _ in $(seq 120); do curl -sf http://127.0.0.1:3000/settings.json > /dev/null && break; sleep 5; done
+            uvx --from "$package" supabase-access-review review --project invoice-desk --policy invoice-desk/access.yaml
+            uvx --from "$package" supabase-access-review demo --stop
+            pkill -f "supabase-access-review demo" || true
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -53,6 +64,7 @@ jobs:
   publish:
     name: Publish
     needs: build
+    if: ${{ !inputs.trial }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -73,3 +85,107 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
           sed "s/VERSION/$version/" .github/release-notes.md > "$RUNNER_TEMP/notes.md"
           gh release create "v$version" release/* --target "$GITHUB_SHA" --title "v$version" --notes-file "$RUNNER_TEMP/notes.md"
+
+  # To PyPI without a stored secret: PyPI trusts this workflow in the environment "pypi" (Trusted Publishing).
+  # Also a job of its own, after the release, and with no other right than to prove who it is.
+  pypi:
+    name: PyPI
+    needs: publish
+    if: ${{ !inputs.trial }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/supabase-access-review/
+    permissions:
+      id-token: write # to prove to PyPI that it is this workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release/
+      - name: Only the two packages
+        run: |
+          (cd release && sha256sum --check SHA256SUMS.txt)
+          mkdir dist
+          mv release/*.whl release/*.tar.gz dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  testpypi:
+    name: TestPyPI
+    needs: build
+    if: ${{ inputs.trial }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/supabase-access-review/
+    permissions:
+      id-token: write # to prove to TestPyPI that it is this workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release/
+      - name: Only the two packages
+        run: |
+          (cd release && sha256sum --check SHA256SUMS.txt)
+          mkdir dist
+          mv release/*.whl release/*.tar.gz dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  # The file from TestPyPI alone. Its other packages are not to be trusted, so they come from PyPI.
+  tried:
+    name: From TestPyPI (${{ matrix.os }})
+    needs: testpypi
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: The wheel from TestPyPI, --version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+          for _ in $(seq 20); do
+            uvx pip download --no-deps --only-binary :all: --index-url https://test.pypi.org/simple/ --dest package "supabase-access-review==$version" && break
+            sleep 15
+          done
+          uvx --from "$(ls package/*.whl)" supabase-access-review --version | grep -Fx "supabase-access-review $version"
+
+  # What everybody will type, on three clean computers. PyPI can take a minute to show a new version.
+  installed:
+    name: From PyPI (${{ matrix.os }})
+    needs: pypi
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: uvx supabase-access-review --version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+          for _ in $(seq 20); do
+            if uvx --refresh "supabase-access-review@$version" --version | tee found.txt; then break; fi
+            sleep 15
+          done
+          grep -Fx "supabase-access-review $version" found.txt

@@ -19,7 +19,7 @@
 </div>
 
 ```sh
-uvx --from https://github.com/AhmedSec8/supabase-access-review/archive/refs/heads/main.zip supabase-access-review demo --open
+uvx supabase-access-review demo --open
 ```
 
 <div dir="rtl">
@@ -29,7 +29,7 @@ uvx --from https://github.com/AhmedSec8/supabase-access-review/archive/refs/head
 </div>
 
 ```sh
-uvx --from https://github.com/AhmedSec8/supabase-access-review/archive/refs/heads/main.zip supabase-access-review review --project invoice-desk --policy invoice-desk/access.yaml --open
+uvx supabase-access-review review --project invoice-desk --policy invoice-desk/access.yaml --open
 ```
 
 <div dir="rtl">
@@ -41,7 +41,7 @@ uvx --from https://github.com/AhmedSec8/supabase-access-review/archive/refs/head
 </div>
 
 ```sh
-uv tool install https://github.com/AhmedSec8/supabase-access-review/archive/refs/heads/main.zip
+uv tool install supabase-access-review
 ```
 
 <div dir="rtl">
