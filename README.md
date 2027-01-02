@@ -2,29 +2,48 @@
 
 [![verify](https://github.com/AhmedSec8/supabase-access-review/actions/workflows/ci.yml/badge.svg)](https://github.com/AhmedSec8/supabase-access-review/actions/workflows/ci.yml) [العربية](README.ar.md)
 
-**Who can reach what in a Supabase app?** Its users, people of another company, somebody who has just opened an account, somebody who has left, and an AI assistant that works for one of them.
+**Row level security can be switched on and still let the wrong people in.** This review signs in as each kind of person in your Supabase app, tries everything, and tells you what to repair before launch: people of another company, a new account, somebody who has left, and an AI assistant that works for one of them.
 
-You write down who may do what, in one short file. The review makes two companies and some people of its own in your project, signs them in, connects an assistant to each of them the way Claude or ChatGPT is connected, tries everything as everybody, and removes it all again. Then it writes a report in English and Arabic that says what to repair before launch, and which rule is to blame.
+In the folder of your app, with `supabase start` running:
+
+```sh
+uvx supabase-access-review draft         # writes access.yaml: who can do what today
+uvx supabase-access-review review --open # after you have corrected it to what should be
+```
 
 ![Report: do not launch yet](docs/images/report-en.png)
 
+**No terminal?** If your app was built with Lovable or a similar tool and is on GitHub, one file and a button are enough: [without a terminal](docs/NO_TERMINAL.md).
+
 Sample reports from real runs, which open in your browser: [with four rules changed on purpose](https://ahmedsec8.github.io/reports/supabase-before.html#en), and [after the repair](https://ahmedsec8.github.io/reports/supabase-after.html#en).
+
+## Is it for you?
+
+| You want | Use |
+|---|---|
+| The known mistakes: row level security switched off, a view that runs with the rights of its owner, and more | [Security Advisor](https://supabase.com/docs/guides/database/database-advisors), free in the dashboard of every project. Start there |
+| A test you write yourself for a rule you know, so that a repaired mistake stays repaired | [pgTAP](https://supabase.com/docs/guides/local-development/testing/overview) |
+| Your whole app tried against what **should** be allowed, with companies, roles, people who have left, files and AI assistants, over the API and in the database, with the rule to blame | this review |
+
+What it does not check: payments, Edge Functions other than an assistant's, live updates (Realtime), what an assistant understands, and apps whose people sign in with Clerk, Auth0 or Firebase instead of Supabase Auth. Two other tools try the rules for each role too; [how they compare](docs/COMPARISON.md).
+
+**What it takes.** Docker, Node.js and [uv](https://docs.astral.sh/uv/). The first start downloads about 2 GB for Supabase. On GitHub on 2 January 2027, a small booking app took 79 seconds for a first `access.yaml` and 110 seconds for a review, each with starting Supabase. On a computer where Supabase runs already, the review of the invoice desk takes about 11 seconds. [On which of nine apps of other people it works](docs/COMPATIBILITY.md).
 
 ## Try it
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/), [Node.js](https://nodejs.org) and [uv](https://docs.astral.sh/uv/). This starts the invoice desk, a small app with companies, roles, refunds, documents and an assistant, on your own computer:
+This starts the invoice desk, a small app with companies, roles, refunds, documents and an assistant, on your own computer:
 
 ```sh
 uvx supabase-access-review demo --open
 ```
 
-The first start downloads about 2 GB. In a second window, in the same folder, review it:
+In a second window, in the same folder, review it:
 
 ```sh
 uvx supabase-access-review review --project invoice-desk --policy invoice-desk/access.yaml --open
 ```
 
-That takes about 10 seconds. To stop Supabase and throw the data away, use the first line with `demo --stop` at the end. The page ends with Ctrl+C.
+To stop Supabase and throw the data away, use the first line with `demo --stop` at the end. The page ends with Ctrl+C.
 
 If you use it more often, install it: `uv tool install supabase-access-review`. Then the command is just `supabase-access-review`, as below. It also works with `pip install supabase-access-review` and Python 3.10 or newer.
 
@@ -32,7 +51,7 @@ If you use it more often, install it: `uv tool install supabase-access-review`. 
 
 Start your project with `supabase start`, in the folder that has the `supabase/` directory. Then:
 
-**1. Let it write a first table of permissions.** It reads how companies, roles and tables belong together, tries everything, and writes down what works today. What it could not do by itself is listed at the end of the file. It copes with many ways of building an app: roles in a table of their own, in the profile, in the token or as `is_admin`, companies or none, keys that nobody has told the database about. [38 small apps, each with other habits](tests/habits), are part of the tests.
+**1. Let it write a first table of permissions.** It reads how companies, roles and tables belong together, tries everything, and writes down what works today. What it could not do by itself is listed at the end of the file. It copes with many ways of building an app: roles in a table of their own, in the profile, in the token or as `is_admin`, companies or none, keys that nobody has told the database about. [40 small apps, each with other habits](tests/habits), are part of the tests.
 
 ```sh
 supabase-access-review draft --title "My app"
@@ -85,24 +104,27 @@ After a repair, run the same command again. The report then also says what has b
 
 ## In a pipeline
 
-This reviews every change before it is merged, and keeps the report:
+`supabase-access-review init` writes `.github/workflows/access.yml` into your repository: it drafts a first `access.yaml` on GitHub while there is none, and then reviews every pull request against it. Or write it yourself:
 
 ```yaml
 name: access
-on: pull_request
+on: [pull_request, push]
 permissions:
   contents: read
+  actions: read         # for comment: to find the last review of the base branch
+  pull-requests: write  # for comment: to write it
 jobs:
   review:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AhmedSec8/supabase-access-review@v0.1.2
+      - uses: AhmedSec8/supabase-access-review@v0.2.0
         with:
           policy: access.yaml
+          comment: true  # one comment in the pull request: what it opens, what it closes
 ```
 
-If your `config.toml` is from before version 3 of the Supabase CLI, add `cli: 2.122.1`.
+Without `comment`, the result stays on the page of the run and in its artifact, and `contents: read` is enough. `task: draft` writes a first `access.yaml` instead of reviewing. If your `config.toml` is from before version 3 of the Supabase CLI, add `cli: 2.122.1`.
 
 The exit code is 0 if nothing is in the way, 1 if something has to be repaired, 3 if something could not be decided and 2 if the review could not run.
 
