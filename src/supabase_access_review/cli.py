@@ -15,7 +15,7 @@ import psycopg
 import yaml
 from pydantic import ValidationError
 
-from . import __version__, demo, site
+from . import __version__, demo, init, site
 from .draft import beginning, draft, wide_open
 from .policy import PolicyError, load, read_text
 from .project import Project, ProjectError, keys_from_environment, local_keys
@@ -135,6 +135,20 @@ def draw(options: argparse.Namespace) -> int:
     return 0
 
 
+def begin(options: argparse.Namespace) -> int:
+    """The workflow for GitHub, and a first table of permissions if Supabase runs here."""
+
+    def draw(folder: Path, target: Path) -> None:
+        project = Project(local_keys(folder))
+        try:
+            text = draft(project, options.title, None, say)
+        finally:
+            project.close()
+        target.write_text(text, "utf-8")
+
+    return init.run(options.folder, say, draw)
+
+
 def again(options: argparse.Namespace) -> int:
     """A report in another language, or beside an earlier one, without trying anything."""
     result = previous(options.results)
@@ -175,6 +189,11 @@ def parser() -> argparse.ArgumentParser:
     two.add_argument("--start", type=Path, help="a file with roles and setup, if the database alone does not tell how companies are added, or with authorization")
     two.add_argument("--replace", action="store_true", help="write over a file that is there")
     two.set_defaults(run=draw)
+
+    begin_one = commands.add_parser("init", help="write the workflow that reviews every pull request on GitHub, and a first access.yaml if Supabase runs here")
+    begin_one.add_argument("--folder", type=Path, default=Path(), help="the repository of the app (this folder)")
+    begin_one.add_argument("--title", default="My app", help="the name of the app, for the report")
+    begin_one.set_defaults(run=begin)
 
     three = commands.add_parser("report", help="write a report again from its results.json")
     three.add_argument("results", type=Path)
