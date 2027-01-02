@@ -24,11 +24,12 @@ def test_the_workflow_reviews_pull_requests_and_drafts_while_there_is_no_file() 
     data = yaml.safe_load(text)
     assert set(data[True]) == {"pull_request", "workflow_dispatch"}  # "on" is read as true
     assert data["permissions"] == {"contents": "read"}
+    assert data[True]["workflow_dispatch"]["inputs"]["task"]["default"] == "auto"
     [checkout, review] = data["jobs"]["access"]["steps"]
     assert checkout["with"] == {"persist-credentials": False}
     assert review["uses"] == f"AhmedSec8/supabase-access-review@v{__version__}"
     assert review["with"]["project"] == "web"
-    assert review["with"]["task"] == "${{ inputs.task || (hashFiles('access.yaml') == '' && 'draft' || 'review') }}"
+    assert review["with"]["task"] == "${{ inputs.task != 'auto' && inputs.task || (hashFiles('access.yaml') == '' && 'draft' || 'review') }}"
     assert yaml.safe_load(workflow(Path()))["jobs"]["access"]["steps"][1]["with"]["project"] == "."
 
 

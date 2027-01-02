@@ -24,10 +24,10 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: "draft: write a first {policy}. review: try everything in it"
+        description: "auto: draft while there is no {policy}, and review once there is one"
         type: choice
-        options: [review, draft]
-        default: review
+        options: [auto, draft, review]
+        default: auto
 
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       - uses: AhmedSec8/supabase-access-review@v{version}
         with:
-          task: ${{{{ inputs.task || (hashFiles('{policy}') == '' && 'draft' || 'review') }}}}
+          task: ${{{{ inputs.task != 'auto' && inputs.task || (hashFiles('{policy}') == '' && 'draft' || 'review') }}}}
           project: {project}
           policy: {policy}
           # If your supabase/config.toml is from before version 3 of the Supabase CLI:
