@@ -37,6 +37,34 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest
 
+  # The two files that go to PyPI, as somebody would start them with uvx, on three systems.
+  package:
+    name: The packages (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv build --out-dir dist
+      - name: Start each with uvx, in an empty folder
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+          mkdir empty
+          for package in dist/*.whl dist/*.tar.gz; do
+            (cd empty && uvx --from "../$package" supabase-access-review --version) | tee found.txt
+            grep -Fx "supabase-access-review $version" found.txt
+          done
+          uvx --from "$(ls dist/*.whl)" python -c "from supabase_access_review.demo import source; assert (source() / 'access.yaml').is_file(), source()"
+
   code:
     name: Lint and types
     runs-on: ubuntu-latest

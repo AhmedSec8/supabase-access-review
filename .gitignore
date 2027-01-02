@@ -9,3 +9,5 @@ invoice-desk/
 .branches/
 .temp/
 node_modules/
+.env
+.env.*

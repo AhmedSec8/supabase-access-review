@@ -15,18 +15,18 @@ Sample reports from real runs, which open in your browser: [with four rules chan
 You need [Docker](https://docs.docker.com/get-started/get-docker/), [Node.js](https://nodejs.org) and [uv](https://docs.astral.sh/uv/). This starts the invoice desk, a small app with companies, roles, refunds, documents and an assistant, on your own computer:
 
 ```sh
-uvx --from https://github.com/AhmedSec8/supabase-access-review/archive/refs/heads/main.zip supabase-access-review demo --open
+uvx supabase-access-review demo --open
 ```
 
 The first start downloads about 2 GB. In a second window, in the same folder, review it:
 
 ```sh
-uvx --from https://github.com/AhmedSec8/supabase-access-review/archive/refs/heads/main.zip supabase-access-review review --project invoice-desk --policy invoice-desk/access.yaml --open
+uvx supabase-access-review review --project invoice-desk --policy invoice-desk/access.yaml --open
 ```
 
 That takes about 10 seconds. To stop Supabase and throw the data away, use the first line with `demo --stop` at the end. The page ends with Ctrl+C.
 
-If you use it more often, install it: `uv tool install https://github.com/AhmedSec8/supabase-access-review/archive/refs/heads/main.zip`. Then the command is just `supabase-access-review`, as below. It also works with `pip install` and Python 3.10 or newer.
+If you use it more often, install it: `uv tool install supabase-access-review`. Then the command is just `supabase-access-review`, as below. It also works with `pip install supabase-access-review` and Python 3.10 or newer.
 
 ## Review your own app
 
