@@ -82,6 +82,8 @@ def local_keys(folder: Path) -> Keys:
         told = json.loads(done.stdout[done.stdout.index("{") :])
         return Keys(told["API_URL"], told.get("ANON_KEY") or told["PUBLISHABLE_KEY"], told.get("SERVICE_ROLE_KEY") or told["SECRET_KEY"], told["DB_URL"])
     except (ValueError, KeyError):
+        if not any((folder / "supabase" / name).is_file() for name in ("config.toml", "config.jsonc")):  # only migrations, as some apps keep them
+            raise ProjectError(f"{folder / 'supabase'} has no config.toml, so Supabase cannot start it. Create one there with: supabase init") from None
         said = re.search(r'"message": ?"([^"]+)"', done.stdout + done.stderr)
         raise ProjectError(f"No Supabase is running for {folder}. Start it with: supabase start" + (f"\nThe Supabase CLI says: {said[1]}" if said else "")) from None
 

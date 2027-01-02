@@ -284,7 +284,10 @@ class Stage:
         if form.view and rules.row is not None:
             form.key = list(rules.row)
         owner = company.people[rules.belongs_to or next(iter(self.policy.roles))]
-        values = self.fill(rules.example if rules.example is not None else rules.row, company, owner)
+        try:
+            values = self.fill(rules.example if rules.example is not None else rules.row, company, owner)
+        except ProjectError as problem:  # such as the row of a table that had to be left out, so that the draft can leave this one out too
+            raise ProjectError(f"tables.{table}: {problem}") from None
         columns = list(values)
         if rules.example is not None:
             query = sql.SQL("insert into {} as t ({}) values ({}) returning {}, to_jsonb(t)").format(

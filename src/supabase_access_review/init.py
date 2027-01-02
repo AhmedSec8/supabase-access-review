@@ -52,12 +52,16 @@ jobs:
 """
 
 
+CONFIGS = ("config.toml", "config.jsonc")
+"""Version 3 of the Supabase CLI writes the second one."""
+
+
 def find_project(root: Path) -> Path | None:
-    """The folder with supabase/config.toml: this one, or the nearest one below it."""
-    if (root / "supabase" / "config.toml").is_file():
+    """The folder with supabase/config.toml or config.jsonc: this one, or the nearest one below it."""
+    if any((root / "supabase" / name).is_file() for name in CONFIGS):
         return Path()
     found = sorted(
-        (config.parent.parent.relative_to(root) for config in root.glob("**/supabase/config.toml") if not SKIPPED & set(config.relative_to(root).parts)),
+        {config.parent.parent.relative_to(root) for name in CONFIGS for config in root.glob(f"**/supabase/{name}") if not SKIPPED & set(config.relative_to(root).parts)},
         key=lambda one: (len(one.parts), str(one)),
     )
     return found[0] if found else None
@@ -74,7 +78,7 @@ def run(root: Path, say: Callable[[str], None], draw: Callable[[Path, Path], Non
     """
     project = find_project(root)
     if project is None:
-        say(f"No supabase/config.toml in {root.resolve()} or below it. Run it in the repository of your app")
+        say(f"No supabase/config.toml in {root.resolve()} or below it. Run it in the repository of your app, or create one there with: supabase init")
         return 2
     target = root / WORKFLOW
     if target.exists():

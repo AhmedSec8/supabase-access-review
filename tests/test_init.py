@@ -9,7 +9,7 @@ import yaml
 
 from supabase_access_review import __version__
 from supabase_access_review.init import WORKFLOW, find_project, run, workflow
-from supabase_access_review.project import ProjectError
+from supabase_access_review.project import ProjectError, local_keys
 
 
 def app(root: Path, where: str = ".") -> Path:
@@ -40,6 +40,10 @@ def test_the_project_is_found_here_or_below(tmp_path: Path) -> None:
     app(other, "node_modules/some-package")
     assert find_project(other) == Path("apps/web")
     assert find_project(tmp_path / "other" / "apps" / "web" / "supabase") is None
+    newer = tmp_path / "newer" / "supabase"
+    newer.mkdir(parents=True)
+    (newer / "config.jsonc").write_text("{}", "utf-8")
+    assert find_project(tmp_path / "newer") == Path()
 
 
 def test_nothing_is_written_over(tmp_path: Path) -> None:
@@ -87,3 +91,9 @@ def test_no_app_no_files(tmp_path: Path, where: str) -> None:
     told: list[str] = []
     assert run(tmp_path, told.append) == 2
     assert not (tmp_path / ".github").exists()
+
+
+def test_migrations_without_a_configuration(tmp_path: Path) -> None:
+    (tmp_path / "supabase" / "migrations").mkdir(parents=True)
+    with pytest.raises(ProjectError, match=r"has no config\.toml.*supabase init"):
+        local_keys(tmp_path)

@@ -580,6 +580,10 @@ def setup_of(db: psycopg.Connection[Any], team: Team, tables: Tables) -> Setup:
     wanted = row_of_company(db, team, tables)
     company = {one.sql: for_setup(one, team, tables) if one.points_to else as_sql(wanted[one.name]) for one in tables[team.companies] if one.name in wanted}
     add = f"insert into {named(team.companies)} ({', '.join(company)}) values ({', '.join(company.values())}) returning {key.sql}"
+    owner = next((one for one in tables[team.companies] if one.sql in company and one.points_to == ACCOUNTS and one.by_itself), None)
+    if owner:  # one company for each owner, which the app often makes by itself for a new account. Then the review takes that one
+        others = [one for one in company if one != owner.sql] or [owner.sql]
+        add = add.replace(f" returning {key.sql}", f" on conflict ({owner.sql}) do update set {', '.join(f'{one} = excluded.{one}' for one in others)} returning {key.sql}")
     clean = f"delete from {named(team.companies)} where {key.sql} = {{company}}"
     if above := above_company(db, team, tables):
         column, row, _ = above
